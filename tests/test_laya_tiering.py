@@ -87,6 +87,32 @@ def test_low_confidence_and_errors_fall_back_to_rules():
     assert (failed.proposed_tier, failed.reason) == (StorageTier.WARM, "laya_error")
 
 
+class _NestedRouter:
+    """``laya.Router`` response shape: answers nested, ``choice``/``score`` keys."""
+
+    name = "laya"
+
+    def predict(self, state, questions, model="english", max_len=1024):
+        return {
+            "answers": {
+                "validity_check": {
+                    "type": "choice",
+                    "choice": "valid",
+                    "probabilities": {"valid": 0.9, "uncertain": 0.08, "invalid": 0.02},
+                },
+                "importance": {"type": "score", "score": 2.0, "confidence": 0.85},
+            }
+        }
+
+
+def test_real_laya_response_shape_drives_proposals():
+    proposal = _propose(_NestedRouter(), _mem("a"))
+    assert (proposal.proposed_tier, proposal.reason) == (
+        StorageTier.HOT,
+        "laya_important",
+    )
+
+
 def test_default_router_proposes_without_the_laya_package():
     advisor = LayaTierAdvisor(HeuristicLayaRouter())
     important = advisor.propose([_mem("a", importance=0.9)])[0]

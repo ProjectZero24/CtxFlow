@@ -264,3 +264,8 @@ def test_cli_runs_the_heuristic_suite(capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["suite"]["cases"] == 1
     assert set(payload["systems"]) == {"greedy", "laya:heuristic"}
+    environment = payload["environment"]
+    assert environment["run_at_utc"]
+    assert environment["python"]
+    assert environment["device"] == "cpu"
+    assert "laya_version" in environment

@@ -47,12 +47,18 @@ also GIL-bound, which makes a large shared in-memory graph impractical.
 - Expected footprint is about 10x smaller than networkx (two 32-byte records
   per edge plus about 56 bytes per node and its interned key). Confirm with
   `cargo run --release --example mem_bench` against `scripts/bench_graph_memory.py`.
+- An optional experimental PyO3 package now exposes the Rust graph subset and
+  `scripts/bench_graph_backends.py` compares it with `ContextGraph` using
+  deterministic graph inputs. It is not wired into the production CtxFlow
+  facade; VM compilation and benchmark results are still required before
+  drawing performance conclusions.
 - Snapshots share structure with the live graph. Node records and edge deltas
   are copy-on-write chunks (1024 nodes/owners each), so the first write after
   a publish copies only the chunks it touches. Compaction (`compact_threshold`)
   rebuilds the CSR in O(edges) and currently runs inline on the writer thread.
-- Not yet included: PyO3 bindings, Postgres write-through, tag/Jaccard and
-  vector retrieval, access statistics and pruning. The Python test suite is the
-  intended conformance suite once bindings exist.
+- Not yet included: Postgres write-through, tag/Jaccard and vector retrieval,
+  access statistics and pruning. The Python test suite remains the intended
+  conformance suite; the new binding tests run when the optional extension is
+  installed.
 - Bitemporal (transaction-time) queries are not supported; the WAL records
   commit order only.

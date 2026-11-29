@@ -282,7 +282,8 @@ design.
 Note: three script tests (`demo_corpus`, `compact_graph`, `bench_graph`) fail
 unless `PYTHONPATH=src` is set or the package is installed with `pip install -e .`,
 because they run scripts in subprocesses. The suite passed with `PYTHONPATH=src`
-before the P1 changes.
+before the P1 changes. On 29 Nov 2026, after the P2 changes, the full suite
+(`PYTHONPATH=src python -m pytest -q`) gave 561 passed, 9 skipped, 6 xfailed.
 
 **Exit gate:** full tests pass; the branch’s file changes are accounted for;
 architecture decision and all README links/status claims are internally
@@ -344,6 +345,18 @@ runtime is still unexercised (P3).
 invariants pass; rollout decision is based on recorded measurements. Numeric
 promotion thresholds must be agreed before the run rather than invented after
 seeing the result.
+
+**Progress:** dataset (`selector-benchmark` v1.0.0, 36 cases), runner, CLI
+and metrics are implemented, and results plus the rollout decision are recorded
+in [`SELECTOR_BENCHMARK.md`](SELECTOR_BENCHMARK.md). Decision: greedy remains
+the default. Real Laya passes the superseded invariant but loses recall
+(92.1% vs 97.2%) at ~17 s p50 on CPU. The adapter fix for the real
+`laya.Router` response shape is restored and tested with stub routers. Reports
+now record date, `laya` version and device. `tests/test_memory_failure_modes.py`
+checks on both engines that a memory ID is never cited, even when the model
+tries. Still open: pre-register numeric thresholds, settle the stale-memory
+policy, and rerun real Laya on the VM so the report carries its environment
+block.
 
 ### P3 — Release rehearsal and operational readiness
 

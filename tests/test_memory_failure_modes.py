@@ -191,6 +191,54 @@ def test_selected_memory_never_exceeds_budget(corpus, engine, memory_loop):
     assert 0 < used <= int(400 * workflow_module._MEMORY_BUDGET_FRACTION)
 
 
+@pytest.mark.parametrize("engine", ENGINES)
+def test_memory_ids_are_never_cited_as_sources(corpus, engine, memory_loop):
+    """P2 gate: background memory is not citable evidence, even if the model tries."""
+
+    store = InMemoryMemoryStore()
+
+    async def seed() -> None:
+        await store.add(
+            Memory(
+                id="mem-background",
+                text="Long-context retrieval decision recorded in an earlier session.",
+                memory_type=MemoryType.DECISION,
+                project_id="demo",
+            )
+        )
+
+    asyncio.run(seed())
+
+    class _CitingModel(_Model):
+        def complete_json(self, prompt, system=""):
+            self.prompts.append(prompt)
+            allowed = prompt.rsplit("Allowed node IDs: ", 1)[-1].split(", ")
+            evidence = [item.strip() for item in allowed if item.strip()]
+            return {
+                "direct_answer": "Grounded answer.",
+                "citation_ids": ["mem-background", *evidence[:1]],
+            }
+
+    model = _CitingModel()
+    result = engine(
+        corpus,
+        llm=model,
+        context_provider=MemoryContextProvider(store),
+        memory_loop=memory_loop,
+    ).run(QUERY, run_id="mem-cite", project_id="demo")
+
+    assert "mem-background" in result["memory_context_ids"]
+    assert any("mem-background" in prompt for prompt in model.prompts)
+    packed = set(result["packed_node_ids"])
+    assert result["cited_nodes"]
+    assert set(result["cited_nodes"]) <= packed
+    assert "mem-background" not in result["cited_nodes"]
+    for citation in result["citations"]:
+        cited_id = citation.get("node_id") if isinstance(citation, dict) else citation
+        assert cited_id != "mem-background"
+    assert "mem-background" not in json.dumps(result["citations"])
+
+
 def test_stream_api_reports_memory_fields_and_isolates_projects(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 

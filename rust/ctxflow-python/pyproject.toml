@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "ctxflow-rust"
+version = "0.1.0"
+requires-python = ">=3.9"
+description = "Experimental PyO3 bindings for the CtxFlow Rust graph core"
+
+[tool.maturin]
+python-source = "python"
+module-name = "ctxflow_rust._ctxflow_rust"
+features = ["extension-module"]

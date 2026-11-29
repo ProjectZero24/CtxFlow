@@ -12,7 +12,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Sequence
 
-from ctxflow.laya_selector import LayaRouter, _score_answer, default_router
+from ctxflow.laya_selector import (
+    LayaRouter,
+    _answer_confidence,
+    _answer_value,
+    _score_answer,
+    default_router,
+)
 from ctxflow.memory.store import (
     Memory,
     MemoryTier,
@@ -104,14 +110,14 @@ class LayaTierAdvisor:
             answers = self.router.predict(
                 state, _QUESTIONS, model=self.model_name, max_len=self.max_input_tokens
             )
-            validity = answers.get("validity_check", {})
-            importance = answers.get("importance", {})
             confidence = min(
-                float(validity.get("confidence", 0.0)),
-                float(importance.get("confidence", 0.0)),
+                _answer_confidence(answers, "validity_check"),
+                _answer_confidence(answers, "importance"),
             )
-            validity_answer = validity.get("answer", "valid")
-            importance_score = _score_answer(importance.get("answer", 1))
+            validity_answer = str(
+                _answer_value(answers, "validity_check", "valid")
+            ).lower()
+            importance_score = _score_answer(_answer_value(answers, "importance", 1))
         except Exception as error:  # noqa: BLE001 — advisory only; fall back to rules
             _LOGGER.warning("Laya tier proposal failed for %s: %s", memory.id, error)
             return result(rule, "laya_error")

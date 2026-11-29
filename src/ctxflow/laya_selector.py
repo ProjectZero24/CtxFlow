@@ -182,6 +182,43 @@ def _score_answer(value: Any) -> float:
         return 0.0
 
 
+def _answer_entry(result: Any, key: str) -> dict[str, Any]:
+    """Return one question's answer dict from either response shape.
+
+    ``laya.Router.predict`` nests answers under ``"answers"``; the heuristic
+    router and older mocks return them at the top level.
+    """
+    if not isinstance(result, dict):
+        return {}
+    answers = result.get("answers")
+    container = answers if isinstance(answers, dict) else result
+    entry = container.get(key)
+    return entry if isinstance(entry, dict) else {}
+
+
+def _answer_value(result: Any, key: str, default: Any) -> Any:
+    """Read a choice (``choice``/``answer``) or score (``score``/``answer``)."""
+    entry = _answer_entry(result, key)
+    for field in ("choice", "score", "answer"):
+        if field in entry and entry[field] is not None:
+            return entry[field]
+    return default
+
+
+def _answer_confidence(result: Any, key: str, default: float = 0.0) -> float:
+    """Read an answer's confidence, falling back to its top probability."""
+    entry = _answer_entry(result, key)
+    value: Any = entry.get("confidence")
+    if value is None:
+        probabilities = entry.get("probabilities")
+        if isinstance(probabilities, dict) and probabilities:
+            value = max(probabilities.values())
+    try:
+        return max(0.0, min(1.0, float(value)))
+    except (TypeError, ValueError):
+        return default
+
+
 # ---------------------------------------------------------------------------
 # Laya-aware context selector
 # ---------------------------------------------------------------------------
@@ -500,10 +537,12 @@ class LayaContextSelector:
                 )
 
                 # Extract Laya's answers.
-                task_match = result.get("task_match", {}).get("answer", "no")
-                validity_check = result.get("validity_check", {}).get("answer", "invalid")
-                continuity = _score_answer(result.get("continuity", {}).get("answer", 0))
-                importance = _score_answer(result.get("importance", {}).get("answer", 0))
+                task_match = str(_answer_value(result, "task_match", "no")).lower()
+                validity_check = str(
+                    _answer_value(result, "validity_check", "invalid")
+                ).lower()
+                continuity = _score_answer(_answer_value(result, "continuity", 0))
+                importance = _score_answer(_answer_value(result, "importance", 0))
 
                 # Map answers to a keep/drop decision.
                 keep = (

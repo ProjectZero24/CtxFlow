@@ -143,6 +143,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"Cases: {len(cases)} | Candidates: {report.candidate_mode} "
             f"(limit {report.candidate_limit})"
         )
+        env = report.environment
+        print(
+            f"Run: {env.get('run_at_utc')} | laya {env.get('laya_version') or 'not installed'}"
+            f" | device {env.get('device')} | Python {env.get('python')}"
+        )
         print()
         print(report.format_markdown())
         print()

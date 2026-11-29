@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["ctxflow-core"]
+members = ["ctxflow-core", "ctxflow-python"]
 
 [workspace.package]
 edition = "2021"

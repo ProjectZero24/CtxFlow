@@ -22,9 +22,11 @@ Usage::
 from __future__ import annotations
 
 import asyncio
+import platform
 import re
+import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
@@ -185,6 +187,51 @@ def _create_provider(
     raise ValueError(f"Unsupported system: {system}")
 
 
+def _package_version(name: str) -> Optional[str]:
+    from importlib import metadata
+
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _router_device(router: Any) -> str:
+    """Best-effort device of a loaded router; ``cpu`` for the heuristic."""
+
+    if router is None:
+        return "cpu"
+    for attribute in ("device", "_device"):
+        value = getattr(router, attribute, None)
+        if value is not None:
+            return str(value)
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        try:
+            return "cuda" if torch.cuda.is_available() else "cpu"
+        except Exception:  # pragma: no cover - defensive
+            return "unknown"
+    return "unknown"
+
+
+def run_environment(systems: Sequence[str], real_router: Any = None) -> Dict[str, Any]:
+    """Metadata every published result must carry (date, versions, device)."""
+
+    uses_real = any(system in {"laya:laya", "laya:auto"} for system in systems)
+    return {
+        "run_at_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "laya_version": _package_version("laya"),
+        "laya_router": (
+            None
+            if real_router is None
+            else str(getattr(real_router, "name", type(real_router).__name__))
+        ),
+        "device": _router_device(real_router) if uses_real else "cpu",
+    }
+
+
 async def _candidate_ids(
     store: Any, case: SelectorCase, candidate_limit: int
 ) -> List[str]:
@@ -209,6 +256,7 @@ class SelectorBenchmarkReport:
     candidate_limit: int
     systems: Dict[str, AggregateResult]
     cases: List[CaseResult]
+    environment: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -217,6 +265,7 @@ class SelectorBenchmarkReport:
                 "version": self.suite_version,
                 "cases": len({result.case_id for result in self.cases}),
             },
+            "environment": dict(self.environment),
             "candidate_mode": self.candidate_mode,
             "candidate_limit": self.candidate_limit,
             "systems": {
@@ -413,6 +462,7 @@ class SelectorBenchmarkRunner:
             candidate_limit=self.candidate_limit,
             systems=aggregates,
             cases=all_cases,
+            environment=run_environment(normalized, real_router),
         )
 
 

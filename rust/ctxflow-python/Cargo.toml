@@ -1,0 +1,17 @@
+[package]
+name = "ctxflow-python"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "_ctxflow_rust"
+crate-type = ["cdylib"]
+
+[dependencies]
+ctxflow-core = { path = "../ctxflow-core" }
+pyo3 = "0.22"
+
+[features]
+extension-module = ["pyo3/extension-module"]
