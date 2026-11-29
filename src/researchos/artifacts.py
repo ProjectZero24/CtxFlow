@@ -1279,6 +1279,8 @@ def compose_report_spec(
     for node in nodes:
         if node.node_type in SOURCE_NODE_TYPES or node.node_type == "note":
             continue
+        if (node.metadata or {}).get("review_status") == "rejected":
+            continue
         for source_id in claim_sources(graph, node.id):
             claims_by_source.setdefault(source_id, []).append(node)
     topic_tokens = _tokens(topic)

@@ -346,6 +346,12 @@ class PaperReaderSkill:
         list[ExtractedClaim]
         """
         sections = extract_sections_from_pdf(pdf_path)
+        return self.extract_claims_from_sections(sections)
+
+    def extract_claims_from_sections(
+        self, sections: List[PaperSection]
+    ) -> List[ExtractedClaim]:
+        """Extract claims from already-parsed sections (any document format)."""
         all_claims: List[ExtractedClaim] = []
 
         for section in sections:

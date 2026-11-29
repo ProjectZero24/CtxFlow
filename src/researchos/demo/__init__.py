@@ -21,6 +21,8 @@ from typing import Any, Dict, List, Optional
 
 from ctxflow import CtxFlow
 from ctxflow.models import Edge, Node, NodeStatus
+from researchos.claims import SENTENCE_SPLIT_VERSION, claim_provenance
+from researchos.project_store import sha256_bytes
 
 _HERE = Path(__file__).parent
 _CORPUS_PATH = _HERE / "corpus.json"
@@ -270,7 +272,9 @@ def seed_demo_corpus(
         )
         papers_ingested += 1
 
-        for sentence in _claim_sentences(str(record.get("abstract") or "")):
+        abstract = str(record.get("abstract") or "")
+        abstract_hash = sha256_bytes(abstract.encode("utf-8"))
+        for sentence in _claim_sentences(abstract):
             ctxflow.ingest(
                 content=sentence,
                 node_type="claim",
@@ -281,6 +285,12 @@ def seed_demo_corpus(
                     **metadata,
                     "source_paper": title,
                     "source_paper_node_id": paper_id,
+                    **claim_provenance(
+                        "demo_abstract_split",
+                        SENTENCE_SPLIT_VERSION,
+                        section="abstract",
+                        source_content_hash=abstract_hash,
+                    ),
                 },
                 check_contradictions=False,
             )

@@ -102,7 +102,7 @@ function LibraryPanel() {
       }} />
 
       <div className="library-section-head" style={{ marginTop: 16 }}>
-        <span className="section-label">Upload PDF</span>
+        <span className="section-label">Upload document</span>
       </div>
       <PdfUploadForm projectId={state.currentProjectId} onSuccess={() => {
         api.health().then((h) => dispatch({ type: "SET_HEALTH", payload: h })).catch(() => {});
@@ -171,7 +171,12 @@ function PdfUploadForm({ projectId, onSuccess }: { projectId: string; onSuccess:
     try {
       const data = new FormData(form);
       const result = await api.papers.uploadForm(data);
-      toast(`Ingested PDF: ${result.claim_node_ids.length} claims`, "good");
+      toast(
+        result.status === "duplicate"
+          ? "Document already ingested in this project"
+          : `Ingested ${result.parser ?? "document"}: ${result.claim_node_ids.length} claims`,
+        result.status === "duplicate" ? "info" : "good"
+      );
       form.reset();
       setTitle("");
       setOpen(false);
@@ -194,29 +199,29 @@ function PdfUploadForm({ projectId, onSuccess }: { projectId: string; onSuccess:
         <svg viewBox="0 0 20 20" fill="currentColor" style={{ width: 14, height: 14, transform: open ? "rotate(90deg)" : "none", transition: "transform 200ms" }}>
           <path fillRule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clipRule="evenodd" />
         </svg>
-        Choose PDF to upload
+        Choose document to upload
       </button>
       {open && (
         <form className="ingest-form" onSubmit={submit}>
           <input type="hidden" name="project_id" value={projectId} />
-          <label className="field-label" htmlFor="paper-pdf-file">PDF file *</label>
+          <label className="field-label" htmlFor="paper-pdf-file">PDF, Markdown, HTML, text or DOCX *</label>
           <input
             id="paper-pdf-file"
             name="file"
             type="file"
-            accept=".pdf,application/pdf"
+            accept=".pdf,.md,.markdown,.html,.htm,.txt,.docx"
             required
           />
           <label className="field-label" htmlFor="paper-pdf-title">Title (optional)</label>
           <input
             id="paper-pdf-title"
             name="title"
-            placeholder="Use the title from the PDF if blank"
+            placeholder="Use the document title if blank"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
           />
           <button type="submit" className="btn btn-primary btn-sm" disabled={loading}>
-            {loading ? "Uploading…" : "Upload PDF"}
+            {loading ? "Uploading…" : "Upload"}
           </button>
         </form>
       )}

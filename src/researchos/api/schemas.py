@@ -102,6 +102,18 @@ class PaperIngestResponse(BaseModel):
     )
     project_id: str = Field("default", description="Project workspace ID.")
     message: str = ""
+    status: str = Field("ok", description="ok | partial | duplicate")
+    warnings: List[str] = Field(default_factory=list)
+    duplicate_of: Optional[str] = Field(None, description="Existing source node with the same identity.")
+    content_hash: str = ""
+    media_type: str = ""
+    parser: str = ""
+
+
+class DoiResolveRequest(BaseModel):
+    project_id: str = "default"
+    doi: str = Field(..., min_length=3, max_length=300)
+    ingest: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -300,8 +312,8 @@ class SearchRequest(BaseModel):
     provider: str = Field(
         "both",
         description=(
-            "Search provider: arxiv, semantic_scholar, openalex, or both "
-            "(arxiv + semantic_scholar + openalex)."
+            "Search provider: arxiv, semantic_scholar, openalex, crossref, both "
+            "(arxiv + semantic_scholar + openalex) or all (both + crossref)."
         ),
     )
 
@@ -433,10 +445,47 @@ class ProjectResponse(BaseModel):
     updated_at: float = 0.0
     nodes: int = 0
     edges: int = 0
+    objective: str = ""
+    milestones: List[Dict[str, Any]] = Field(default_factory=list)
+    shared_with: List[str] = Field(default_factory=list)
 
 
 class ProjectListResponse(BaseModel):
     projects: List[ProjectResponse] = Field(default_factory=list)
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: Optional[str] = Field(None, max_length=200)
+    description: Optional[str] = Field(None, max_length=4000)
+    objective: Optional[str] = Field(None, max_length=4000)
+
+
+class MilestoneRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=300)
+    due: Optional[str] = Field(None, max_length=32)
+    status: str = Field("open", pattern="^(open|done|dropped)$")
+
+
+class MilestoneUpdateRequest(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=300)
+    due: Optional[str] = Field(None, max_length=32)
+    status: Optional[str] = Field(None, pattern="^(open|done|dropped)$")
+
+
+class DecisionRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=300)
+    rationale: str = Field("", max_length=8000)
+    alternatives: List[str] = Field(default_factory=list, max_length=20)
+    linked_ids: List[str] = Field(default_factory=list, max_length=50)
+
+
+class SharingRequest(BaseModel):
+    shared_with: List[str] = Field(default_factory=list, max_length=50)
+
+
+class CrossSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500)
+    limit: int = Field(10, ge=1, le=50)
 
 
 class RunStartRequest(BaseModel):
@@ -448,6 +497,8 @@ class RunStartRequest(BaseModel):
 class RunEventResponse(BaseModel):
     event: str = "stage"
     run_id: str = ""
+    project_id: str = ""
+    seq: int = 0
     stage: str = ""
     status: str = ""
     message: str = ""
@@ -484,6 +535,9 @@ class RunResponse(BaseModel):
     errors: List[str] = Field(default_factory=list)
     degraded: bool = False
     repairs: int = 0
+    model_status: str = ""
+    memory_selector: str = ""
+    memory_context_ids: List[str] = Field(default_factory=list)
     events: List[Dict[str, Any]] = Field(default_factory=list)
     graph_nodes: int = 0
     graph_edges: int = 0

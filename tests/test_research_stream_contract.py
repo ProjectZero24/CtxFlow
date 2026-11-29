@@ -135,8 +135,12 @@ def test_run_history_keeps_plan_tasks_and_sources(client):
     kinds = {e.get("kind") for e in latest["events"] if e.get("event") == "task"}
     assert "task_completed" in kinds
 
-    by_id = client.get(f"/api/runs/{latest['run_id']}").json()
+    by_id = client.get(
+        f"/api/runs/{latest['run_id']}", params={"project_id": "history"}
+    ).json()
     assert by_id["sources"] == latest["sources"]
+    other = client.get(f"/api/runs/{latest['run_id']}", params={"project_id": "reuse"})
+    assert other.status_code == 404
 
 
 def test_follow_up_streams_only_skipped_tasks(client):

@@ -33,8 +33,10 @@ See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rule
 
 ## ResearchOS workspace
 
-The workspace opens on the project knowledge graph. Use the Graph and Research chat tabs
-to switch views. The graph supports search, node-type filtering, pan/zoom, and node
+The workspace opens on the project Overview (objective, milestones, decisions, health,
+sharing, export/import). Other tabs: Sources (upload, DOI, BibTeX), Evidence (claim
+review with provenance), Graph, Memory, Research chat, Data, Reports and Activity. The
+graph supports search, node-type filtering, pan/zoom, and node
 selection; selecting a node opens its evidence trace. Graph statistics are polled every
 2.5 seconds, and the full graph is reloaded when the project graph revision changes (or
 when manually refreshed).

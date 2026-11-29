@@ -58,6 +58,7 @@ export function useInit() {
                   cited_nodes: run.cited_nodes,
                   alerts: run.alerts,
                   verdict: run.verdict,
+                  model_status: run.model_status,
                   context_usage: run.context_usage,
                   sources: run.sources,
                   citations: run.citations,

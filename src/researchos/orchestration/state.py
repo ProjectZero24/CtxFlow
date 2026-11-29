@@ -79,6 +79,8 @@ class ResearchState(TypedDict, total=False):
     memory_context: List[Dict[str, Any]]
     memory_context_ids: List[str]
     memory_selector: str
+    # -- System 2 outcome: disabled | skipped | ok | error | invalid_output --
+    model_status: str
 
 
 def now_ts() -> float:

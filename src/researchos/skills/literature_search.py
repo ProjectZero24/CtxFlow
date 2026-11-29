@@ -12,11 +12,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -37,6 +38,10 @@ _S2_BASE = "https://api.semanticscholar.org/graph/v1/paper/search"
 # OpenAlex API constants (keyless, polite pool via User-Agent)
 _OPENALEX_BASE = "https://api.openalex.org/works"
 _OPENALEX_UA = "ResearchOS/0.2 (https://github.com/ProjectZero24/CtxFlow)"
+
+# Crossref REST API (keyless; polite pool via User-Agent)
+_CROSSREF_BASE = "https://api.crossref.org/works"
+_ALL_PROVIDERS = ("arxiv", "semantic_scholar", "openalex", "crossref")
 
 
 # ---------------------------------------------------------------------------
@@ -710,6 +715,149 @@ def _parse_s2_response(data: Dict[str, Any]) -> List[PaperResult]:
 
 
 # ---------------------------------------------------------------------------
+# Crossref Client
+# ---------------------------------------------------------------------------
+
+def _crossref_failure(exc: BaseException, started: float) -> ProviderOutcome:
+    return ProviderOutcome(
+        provider="crossref",
+        status=SearchStatus.ERROR,
+        error=_clean_error(exc),
+        error_type=type(exc).__name__,
+        status_code=_status_code(exc),
+        elapsed_ms=_elapsed_ms(started),
+    )
+
+
+def _crossref_get(url: str, timeout: float) -> Dict[str, Any]:
+    import urllib.request
+
+    req = urllib.request.Request(
+        url, headers={"Accept": "application/json", "User-Agent": _OPENALEX_UA}
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _parse_crossref_item(item: Any) -> Optional[PaperResult]:
+    if not isinstance(item, dict):
+        return None
+    titles = item.get("title") or []
+    title = " ".join(str(titles[0] if isinstance(titles, list) and titles else titles or "").split())
+    doi = _norm_doi(item.get("DOI"))
+    if not title and not doi:
+        return None
+    authors = []
+    for author in item.get("author") or []:
+        if not isinstance(author, dict):
+            continue
+        name = " ".join(
+            part for part in (str(author.get("given") or ""), str(author.get("family") or "")) if part
+        ) or str(author.get("name") or "")
+        if name.strip():
+            authors.append(name.strip())
+    year = None
+    for key in ("issued", "published-print", "published-online", "created"):
+        parts = (item.get(key) or {}).get("date-parts") or []
+        if parts and isinstance(parts[0], list) and parts[0] and isinstance(parts[0][0], int):
+            year = parts[0][0]
+            break
+    abstract = re.sub(r"<[^>]+>", " ", str(item.get("abstract") or ""))
+    venue = item.get("container-title") or []
+    return PaperResult(
+        title=title,
+        authors=authors,
+        abstract=" ".join(abstract.split()),
+        year=year,
+        doi=doi,
+        url=str(item.get("URL") or (f"https://doi.org/{doi}" if doi else "")),
+        source="crossref",
+        metadata={
+            "venue": str(venue[0]) if isinstance(venue, list) and venue else "",
+            "type": str(item.get("type") or ""),
+            "publisher": str(item.get("publisher") or ""),
+        },
+    )
+
+
+def search_crossref_outcome(
+    query: str,
+    max_results: int = 5,
+    timeout: float = 30.0,
+) -> ProviderOutcome:
+    """Search Crossref works and return an explicit provider outcome."""
+    started = time.monotonic()
+    params = urllib.parse.urlencode({"query": query, "rows": max(1, min(max_results, 50))})
+    try:
+        data = _crossref_get(f"{_CROSSREF_BASE}?{params}", timeout)
+        message = data.get("message") if isinstance(data, dict) else None
+        if not isinstance(message, dict) or not isinstance(message.get("items", []), list):
+            raise ProviderParseError("Crossref response had no 'message.items' list")
+        results = [r for r in (_parse_crossref_item(i) for i in message.get("items") or []) if r]
+    except Exception as exc:
+        logger.error("Crossref request failed: %s", exc)
+        return _crossref_failure(exc, started)
+    return ProviderOutcome(
+        provider="crossref",
+        status=SearchStatus.OK if results else SearchStatus.EMPTY,
+        results=results,
+        elapsed_ms=_elapsed_ms(started),
+    )
+
+
+def resolve_doi(doi: str, timeout: float = 20.0) -> Optional[PaperResult]:
+    """Fetch Crossref metadata for one DOI; ``None`` when Crossref has no record."""
+    import urllib.error
+
+    normalized = _norm_doi(doi)
+    if not re.fullmatch(r"10\.\d{4,9}/\S+", normalized):
+        raise ValueError(f"{doi!r} is not a DOI (expected 10.<prefix>/<suffix>).")
+    try:
+        data = _crossref_get(f"{_CROSSREF_BASE}/{urllib.parse.quote(normalized, safe='')}", timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+    message = data.get("message") if isinstance(data, dict) else None
+    return _parse_crossref_item(message)
+
+
+# ---------------------------------------------------------------------------
+# Identity helpers for dedupe
+# ---------------------------------------------------------------------------
+
+def _norm_doi(value: Any) -> str:
+    doi = str(value or "").strip().lower()
+    return re.sub(r"^(https?://(dx\.)?doi\.org/|doi:\s*)", "", doi)
+
+
+def _norm_arxiv(value: Any) -> str:
+    arxiv = str(value or "").strip()
+    arxiv = re.sub(r"^(https?://arxiv\.org/(abs|pdf)/|arxiv:\s*)", "", arxiv, flags=re.I)
+    return re.sub(r"v\d+$", "", arxiv).lower()
+
+
+def _title_key(title: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", (title or "").lower()).split())
+
+
+def _merge_into(target: PaperResult, other: PaperResult) -> None:
+    for name in ("title", "abstract", "doi", "arxiv_id", "url"):
+        if not getattr(target, name) and getattr(other, name):
+            setattr(target, name, getattr(other, name))
+    if not target.year and other.year:
+        target.year = other.year
+    if not target.authors and other.authors:
+        target.authors = list(other.authors)
+    for key, value in (other.metadata or {}).items():
+        if key != "providers":
+            target.metadata.setdefault(key, value)
+    providers = target.metadata.setdefault("providers", [])
+    if other.source and other.source not in providers:
+        providers.append(other.source)
+
+
+# ---------------------------------------------------------------------------
 # Unified Search with Caching
 # ---------------------------------------------------------------------------
 
@@ -799,12 +947,14 @@ class LiteratureSearchSkill:
 
         if normalized == "both":
             providers = ["arxiv", "semantic_scholar", "openalex"]
-        elif normalized in ("arxiv", "semantic_scholar", "openalex"):
+        elif normalized == "all":
+            providers = list(_ALL_PROVIDERS)
+        elif normalized in _ALL_PROVIDERS:
             providers = [normalized]
         else:
             message = (
                 f"unsupported provider {provider!r}; expected "
-                "'arxiv', 'semantic_scholar', 'openalex', or 'both'"
+                "'arxiv', 'semantic_scholar', 'openalex', 'crossref', 'both', or 'all'"
             )
             logger.error(message)
             return SearchOutcome(
@@ -853,28 +1003,65 @@ class LiteratureSearchSkill:
 
     @staticmethod
     def _dedupe(results: List[PaperResult]) -> List[PaperResult]:
-        """Deduplicate by title, keeping results that have no title.
+        """Merge duplicates by DOI, then arXiv id (no version), then title+year.
 
-        Metadata-based dedupe (DOI -> arXiv ID -> title) is a separate gap and
-        is intentionally not changed here. Results without a title used to be
-        dropped entirely; they are now kept and identified by DOI, arXiv ID, or
-        URL when one is available.
+        Title+year only merges when no DOI/arXiv identifier conflicts. Merged
+        records fill missing fields and list every provider that returned them.
+        Results with no title and no identifier are always kept.
         """
-        seen_keys: set = set()
-        deduped: List[PaperResult] = []
+        merged: List[PaperResult] = []
+        by_doi: Dict[str, int] = {}
+        by_arxiv: Dict[str, int] = {}
+        by_title: Dict[str, List[int]] = {}
+
+        def ids(paper: PaperResult) -> tuple:
+            doi = _norm_doi(paper.doi)
+            arxiv = _norm_arxiv(paper.arxiv_id)
+            if doi.startswith("10.48550/arxiv."):
+                arxiv = arxiv or _norm_arxiv(doi[len("10.48550/arxiv."):])
+                doi = ""
+            return doi, arxiv
+
+        def conflicts(a: PaperResult, b: PaperResult) -> bool:
+            (doi_a, arx_a), (doi_b, arx_b) = ids(a), ids(b)
+            return bool((doi_a and doi_b and doi_a != doi_b) or (arx_a and arx_b and arx_a != arx_b))
+
         for result in results:
-            key = (
-                (result.title or "").strip().lower()
-                or (result.doi or "").strip().lower()
-                or (result.arxiv_id or "").strip().lower()
-                or (result.url or "").strip().lower()
-            )
-            if key:
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-            deduped.append(result)
-        return deduped
+            doi, arxiv = ids(result)
+            title = _title_key(result.title)
+            index: Optional[int] = None
+            if doi and doi in by_doi:
+                index = by_doi[doi]
+            elif arxiv and arxiv in by_arxiv and not conflicts(merged[by_arxiv[arxiv]], result):
+                index = by_arxiv[arxiv]
+            elif title:
+                for candidate in by_title.get(title, []):
+                    other = merged[candidate]
+                    same_year = not (other.year and result.year) or other.year == result.year
+                    if same_year and not conflicts(other, result):
+                        index = candidate
+                        break
+            if index is None:
+                if not (title or doi or arxiv):
+                    url = (result.url or "").strip().lower()
+                    if url and any((m.url or "").strip().lower() == url for m in merged):
+                        continue
+                copy = replace(result, authors=list(result.authors), metadata=dict(result.metadata))
+                copy.metadata["providers"] = [result.source] if result.source else []
+                merged.append(copy)
+                index = len(merged) - 1
+            else:
+                _merge_into(merged[index], result)
+            target = merged[index]
+            doi, arxiv = ids(target)
+            if doi:
+                by_doi.setdefault(doi, index)
+            if arxiv:
+                by_arxiv.setdefault(arxiv, index)
+            key = _title_key(target.title)
+            if key and index not in by_title.setdefault(key, []):
+                by_title[key].append(index)
+        return merged
 
     @staticmethod
     def _aggregate_status(outcomes: List[ProviderOutcome]) -> SearchStatus:
@@ -929,6 +1116,8 @@ class LiteratureSearchSkill:
             )
         if provider == "openalex":
             return search_openalex_outcome(query, max_results=max_results)
+        if provider == "crossref":
+            return search_crossref_outcome(query, max_results=max_results)
         return ProviderOutcome(
             provider=provider,
             status=SearchStatus.ERROR,

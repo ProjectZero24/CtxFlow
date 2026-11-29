@@ -30,6 +30,7 @@ from ctxflow import CtxFlow
 from researchos.agents.retriever import _external_search_mode
 from researchos.agents.router import QueryIntent, classify_intent
 from researchos.agents.synthesizer import format_conversation_history
+from researchos.claims import rejected_claim_ids
 from researchos.guardrails import (
     ALLOWED_TOOLS,
     GuardVerdict,
@@ -85,6 +86,7 @@ _SYNTHESIS_JSON_SYSTEM = (
 # Share of the run token budget reserved for durable project memory context.
 _MEMORY_BUDGET_FRACTION = 0.25
 _MEMORY_TIMEOUT_S = 10.0
+_CARRIED_ALERTS = frozenset({"memory", "model"})
 
 
 def _orchestrator_preference() -> str:
@@ -138,6 +140,9 @@ class ResearchWorkflow:
         # Per-run state (reset by ``_begin_run``).
         self._events: List[Dict[str, Any]] = []
         self._run_id = ""
+        self._project_id = "default"
+        self._seq = 0
+        self._seq_lock = threading.Lock()
         self._on_event: Optional[EventCallback] = None
         self._cancel_event: Optional[threading.Event] = None
         self._started_at = 0.0
@@ -163,7 +168,7 @@ class ResearchWorkflow:
         cancel_event: Optional[threading.Event] = None,
         previous_context_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        self._begin_run(run_id, on_event, cancel_event)
+        self._begin_run(run_id, on_event, cancel_event, project_id=project_id)
         state = self._initial_state(
             query,
             run_id,
@@ -214,8 +219,13 @@ class ResearchWorkflow:
         run_id: str,
         on_event: Optional[EventCallback],
         cancel_event: Optional[threading.Event],
+        *,
+        project_id: str = "default",
     ) -> None:
         self._run_id = run_id
+        self._project_id = project_id
+        with self._seq_lock:
+            self._seq = 0
         self._on_event = on_event
         self._cancel_event = cancel_event
         self._events = []
@@ -274,7 +284,17 @@ class ResearchWorkflow:
             "memory_context": [],
             "memory_context_ids": [],
             "memory_selector": "",
+            "model_status": "skipped",
         }
+
+    def _stamp(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        """Give an event its project and a strictly increasing per-run sequence number."""
+        with self._seq_lock:
+            if "seq" not in event:
+                self._seq += 1
+                event["seq"] = self._seq
+        event.setdefault("project_id", self._project_id)
+        return event
 
     def _emit(
         self,
@@ -290,6 +310,7 @@ class ResearchWorkflow:
             message=message,
             data=redact_secrets(data or {}),
         )
+        self._stamp(event)
         self._events.append(event)
         if self._on_event is not None:
             try:
@@ -299,6 +320,7 @@ class ResearchWorkflow:
 
     def _publish(self, event: Dict[str, Any]) -> None:
         """Forward a live event to the listener without recording it."""
+        self._stamp(event)
         if self._on_event is None:
             return
         try:
@@ -618,7 +640,8 @@ class ResearchWorkflow:
 
     @staticmethod
     def _memory_alerts(state: ResearchState) -> List[Dict[str, Any]]:
-        return [a for a in state.get("alerts") or [] if a.get("type") == "memory"]
+        """Alerts from optional subsystems (memory, model) that later stages must keep."""
+        return [a for a in state.get("alerts") or [] if a.get("type") in _CARRIED_ALERTS]
 
     @staticmethod
     def _task_profile(state: ResearchState) -> tuple[str, List[str]]:
@@ -744,6 +767,10 @@ class ResearchWorkflow:
             filtered = [node_id for node_id in packed_ids if node_id not in excluded]
             if filtered:
                 packed_ids = filtered
+        rejected = rejected_claim_ids(self.ctxflow)
+        if rejected:
+            packed_ids = [node_id for node_id in packed_ids if node_id not in rejected]
+            excluded |= rejected & set(synth_data.get("cited_nodes") or [])
 
         state["packed_node_ids"] = packed_ids
         state["synthesis_data"] = {
@@ -784,7 +811,7 @@ class ResearchWorkflow:
         packed_ids = list(state.get("packed_node_ids") or [])
         synth_data = state.get("synthesis_data") or {}
 
-        structured = self._maybe_structured_answer(
+        structured, model_status, model_error = self._maybe_structured_answer(
             state["query"],
             packed_ids,
             conversation_history=state.get("conversation_history") or [],
@@ -812,9 +839,23 @@ class ResearchWorkflow:
                 state["errors"] = list(state.get("errors") or []) + [
                     state.get("synthesis_error") or "synthesis failed"
                 ]
-        state["alerts"] = self._memory_alerts(state) + list(
-            synth_data.get("alerts") or []
-        )
+        state["alerts"] = [
+            a for a in self._memory_alerts(state) if a.get("type") != "model"
+        ] + list(synth_data.get("alerts") or [])
+        state["model_status"] = model_status
+        if model_status in ("error", "invalid_output"):
+            state["degraded"] = True
+            message = (
+                f"The model call failed ({model_error}); the answer uses the "
+                "deterministic evidence path."
+                if model_status == "error"
+                else "The model returned malformed output; the answer uses the "
+                "deterministic evidence path."
+            )
+            state["alerts"].append({"type": "model", "message": message})
+            errors = list(state.get("errors") or [])
+            if message not in errors:
+                state["errors"] = errors + [message]
         self._emit(
             "synthesize",
             "completed" if state.get("synthesis_ok", True) else "degraded",
@@ -823,6 +864,7 @@ class ResearchWorkflow:
                 "cited_nodes": state["cited_nodes"],
                 "structured": bool(structured),
                 "degraded": state.get("degraded"),
+                "model_status": model_status,
             },
         )
         self._maybe_stop(state)
@@ -853,7 +895,7 @@ class ResearchWorkflow:
         alerts = self._memory_alerts(state) + [
             item
             for item in critic_data.get("alerts") or []
-            if item.get("type") != "memory"
+            if item.get("type") not in _CARRIED_ALERTS
         ] + extra_alerts
         citations, source_alerts = self._resolve_citations(
             state["cited_nodes"], self.ctxflow
@@ -955,11 +997,14 @@ class ResearchWorkflow:
         memory_context: Optional[List[Dict[str, Any]]] = None,
         task_profile: Optional[tuple[str, List[str]]] = None,
         memory_selector: str = "",
-    ) -> Optional[Dict[str, Any]]:
+    ) -> tuple[Optional[Dict[str, Any]], str, str]:
+        """Return ``(structured, model_status, error)`` for the System 2 call."""
         llm = self.llm
         complete_json = getattr(llm, "complete_json", None)
-        if not callable(complete_json) or not packed_ids:
-            return None
+        if not callable(complete_json):
+            return None, "disabled", ""
+        if not packed_ids:
+            return None, "skipped", ""
         evidence_blocks = []
         for node_id in packed_ids:
             node = self.ctxflow.graph.get_node(node_id)
@@ -1013,15 +1058,15 @@ class ResearchWorkflow:
             parsed = complete_json(prompt, system=_SYNTHESIS_JSON_SYSTEM)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Structured synthesis failed: %s", exc)
-            return None
+            return None, "error", type(exc).__name__
         if not isinstance(parsed, dict):
-            return None
+            return None, "invalid_output", ""
         citations = parsed.get("citation_ids") or []
         if isinstance(citations, list):
             parsed["citation_ids"] = [
                 item for item in citations if isinstance(item, str) and item in packed_ids
             ]
-        return parsed
+        return parsed, "ok", ""
 
     @staticmethod
     def _format_structured(payload: Dict[str, Any]) -> str:
@@ -1087,6 +1132,8 @@ class ResearchWorkflow:
                     "source_kind": meta.get("source_kind") or source_meta.get("source_kind") or "",
                     "access_status": access,
                     "retrieved_at": meta.get("retrieved_at") or source_meta.get("retrieved_at") or "",
+                    "review_status": meta.get("review_status") or "",
+                    "origin": meta.get("origin") or "",
                 }
             )
             if (meta.get("source_kind") or source_meta.get("source_kind")) and not (url and access):
@@ -1117,6 +1164,14 @@ class ResearchWorkflow:
                 )
                 continue
             status = node.status if isinstance(node.status, str) else node.status.value
+            if (node.metadata or {}).get("review_status") == "rejected":
+                alerts.append(
+                    {
+                        "type": "rejected_claim",
+                        "node_id": node_id,
+                        "message": f"Cited node [{node_id}] was rejected in review and is not evidence.",
+                    }
+                )
             if status == "superseded":
                 alerts.append(
                     {
@@ -1179,6 +1234,7 @@ class ResearchWorkflow:
         success: bool,
         status: str,
     ) -> Dict[str, Any]:
+        events = sorted(events, key=lambda item: int(item.get("seq") or 0))
         return {
             "run_id": state.get("run_id"),
             "project_id": state.get("project_id"),
@@ -1211,6 +1267,7 @@ class ResearchWorkflow:
             "memory_context": state.get("memory_context") or [],
             "memory_context_ids": state.get("memory_context_ids") or [],
             "memory_selector": state.get("memory_selector") or "",
+            "model_status": state.get("model_status") or "skipped",
             "events": events,
             "graph_nodes": self.ctxflow.graph.node_count,
             "graph_edges": self.ctxflow.graph.edge_count,
@@ -1386,7 +1443,7 @@ class ResearchGraph(ResearchWorkflow):
         cancel_event: Optional[threading.Event] = None,
         previous_context_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        self._begin_run(run_id, on_event, cancel_event)
+        self._begin_run(run_id, on_event, cancel_event, project_id=project_id)
         state = self._initial_state(
             query,
             run_id,

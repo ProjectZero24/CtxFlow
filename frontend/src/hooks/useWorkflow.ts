@@ -149,6 +149,7 @@ export function useWorkflow() {
             cited_nodes: (data?.cited_nodes as string[]) ?? [],
             alerts: (data?.alerts as ChatMessage["alerts"]) ?? [],
             verdict: (data?.verdict as string) ?? undefined,
+            model_status: (data?.model_status as string) ?? undefined,
             external_search: data?.external_search as ChatMessage["external_search"],
             context_usage: data?.context_usage as ChatMessage["context_usage"],
             sources: (data?.sources as ChatMessage["sources"]) ?? [],

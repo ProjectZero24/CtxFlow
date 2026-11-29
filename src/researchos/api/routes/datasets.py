@@ -47,6 +47,16 @@ def fail(exc: Exception) -> HTTPException:
     return HTTPException(status, detail=message)
 
 
+def log_activity(state: dict, project_id: str, kind: str, data: Dict[str, Any]) -> None:
+    activity = state.get("activity")
+    if activity is None:
+        return
+    try:
+        activity.record(project_id, kind, data, actor="user")
+    except Exception:  # noqa: BLE001 - activity is best-effort
+        logger.warning("Could not record %s activity", kind)
+
+
 class TransformRequest(BaseModel):
     project_id: str = "default"
     steps: List[Dict[str, Any]] = Field(min_length=1)
@@ -92,7 +102,7 @@ async def upload_dataset(
         if not isinstance(types, dict):
             raise HTTPException(400, detail="column_types must be a JSON object.")
     try:
-        return await run_in_threadpool(
+        record = await run_in_threadpool(
             workstation().datasets.ingest,
             pid,
             name=name or (file.filename or "dataset"),
@@ -105,6 +115,11 @@ async def upload_dataset(
         )
     except ValueError as exc:
         raise fail(exc) from None
+    log_activity(_app_state, pid, "dataset_uploaded", {
+        "dataset_id": record.get("dataset_id"), "version": record.get("version") or record.get("latest_version"),
+        "filename": file.filename,
+    })
+    return record
 
 
 @router.get("/datasets")
@@ -136,23 +151,33 @@ def preview_dataset(
 
 @router.post("/datasets/{dataset_id}/transform")
 def transform_dataset(dataset_id: str, request: TransformRequest) -> Dict[str, Any]:
+    pid = project(request.project_id)
     try:
-        return workstation().datasets.transform(
-            project(request.project_id), dataset_id, request.steps, version=request.version
-        )
+        record = workstation().datasets.transform(pid, dataset_id, request.steps, version=request.version)
     except ValueError as exc:
         raise fail(exc) from None
+    log_activity(_app_state, pid, "dataset_transformed", {
+        "dataset_id": dataset_id, "steps": [s.get("op") for s in request.steps],
+        "version": record.get("version") or record.get("latest_version"),
+    })
+    return record
 
 
 @router.post("/analyses")
 def run_analysis(request: AnalysisRequest) -> Dict[str, Any]:
+    pid = project(request.project_id)
     try:
-        return workstation().analyses.run(
-            project(request.project_id), request.dataset_id, request.operation, request.params,
-            version=request.version,
+        record = workstation().analyses.run(
+            pid, request.dataset_id, request.operation, request.params, version=request.version,
         )
     except ValueError as exc:
         raise fail(exc) from None
+    log_activity(_app_state, pid, "analysis_run", {
+        "analysis_id": record.get("analysis_id"), "operation": request.operation,
+        "params": record.get("params"), "dataset": record.get("dataset"),
+        "warnings": len(record.get("warnings") or []),
+    })
+    return record
 
 
 @router.get("/analyses")
@@ -171,10 +196,16 @@ def get_analysis(analysis_id: str, project_id: str = "default") -> Dict[str, Any
 
 @router.post("/charts")
 def create_chart(request: ChartRequest) -> Dict[str, Any]:
+    pid = project(request.project_id)
     try:
-        return workstation().charts.create(project(request.project_id), request.spec)
+        record = workstation().charts.create(pid, request.spec)
     except ValueError as exc:
         raise fail(exc) from None
+    log_activity(_app_state, pid, "chart_created", {
+        "chart_id": record.get("chart_id"), "analysis_id": record.get("analysis_id"),
+        "dataset": record.get("dataset"),
+    })
+    return record
 
 
 @router.get("/charts")

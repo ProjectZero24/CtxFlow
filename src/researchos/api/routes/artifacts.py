@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from researchos.api.routes.datasets import fail, project, workstation
+from researchos.api.routes.datasets import fail, log_activity, project, workstation
 from researchos.artifacts import compose_report_spec
 from researchos.ocr import MAX_DOCUMENT_BYTES
 from researchos.sources import bibtex
@@ -116,13 +116,22 @@ def sources_bibtex(project_id: str = "default") -> PlainTextResponse:
 # -- Artifacts ---------------------------------------------------------------
 
 
+def _log_build(pid: str, kind: str, record: Dict[str, Any]) -> None:
+    log_activity(_app_state, pid, kind, {
+        "artifact_id": record.get("artifact_id"), "title": record.get("title"),
+        "version": record.get("latest_version"), "status": record.get("status"),
+    })
+
+
 @router.post("/artifacts")
 def create_artifact(request: ArtifactCreateRequest) -> Dict[str, Any]:
     pid = project(request.project_id)
     try:
-        return workstation().artifacts.create(pid, _graph(pid), request.spec, build=request.build)
+        record = workstation().artifacts.create(pid, _graph(pid), request.spec, build=request.build)
     except ValueError as exc:
         raise fail(exc) from None
+    _log_build(pid, "artifact_created", record)
+    return record
 
 
 @router.post("/artifacts/compose")
@@ -142,6 +151,7 @@ def compose_artifact(request: ComposeRequest) -> Dict[str, Any]:
         record = workstation().artifacts.create(pid, graph, spec, build=request.build)
     except ValueError as exc:
         raise fail(exc) from None
+    _log_build(pid, "artifact_created", record)
     return {**record, "compose_warnings": warnings}
 
 
@@ -171,12 +181,14 @@ def update_artifact_spec(artifact_id: str, request: SpecUpdateRequest) -> Dict[s
 def build_artifact(artifact_id: str, request: BuildRequest) -> Dict[str, Any]:
     pid = project(request.project_id)
     try:
-        return workstation().artifacts.build(
+        record = workstation().artifacts.build(
             pid, artifact_id, _graph(pid), refresh_inputs=request.refresh_inputs,
             formats=list(request.formats) if request.formats else None,
         )
     except ValueError as exc:
         raise fail(exc) from None
+    _log_build(pid, "artifact_built", record)
+    return record
 
 
 @router.get("/artifacts/{artifact_id}/staleness")

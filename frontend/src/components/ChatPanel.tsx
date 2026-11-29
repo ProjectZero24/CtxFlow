@@ -136,6 +136,22 @@ function VerdictBadge({ verdict }: { verdict: string }) {
   );
 }
 
+function ModelStatusBadge({ status }: { status: string }) {
+  const labels: Record<string, string> = {
+    ok: "Model synthesis",
+    disabled: "Extractive answer (no model configured)",
+    skipped: "Extractive answer (no evidence for model)",
+    error: "Model failed — extractive fallback",
+    invalid_output: "Model output rejected — extractive fallback",
+  };
+  const tone = status === "ok" ? "ok" : status === "error" || status === "invalid_output" ? "error" : "partial";
+  return (
+    <span className={`status-pill status-${tone}`} title={`model_status: ${status}`} style={{ marginLeft: 6 }}>
+      {labels[status] ?? status}
+    </span>
+  );
+}
+
 function ThinkingBubble() {
   return (
     <div className="thinking-bubble">
@@ -216,6 +232,7 @@ function Message({ msg, onTrace }: { msg: ChatMessage; onTrace: (id: string) => 
 
         {/* Verdict */}
         {msg.verdict && <VerdictBadge verdict={msg.verdict} />}
+        {msg.model_status && <ModelStatusBadge status={msg.model_status} />}
 
         {/* Context usage */}
         {msg.context_usage?.tokens_used && msg.context_usage?.token_budget && (

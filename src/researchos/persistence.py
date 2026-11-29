@@ -51,6 +51,9 @@ class ProjectMeta:
     created_at: float
     updated_at: float
     description: str = ""
+    objective: str = ""
+    milestones: List[Dict[str, Any]] = field(default_factory=list)
+    shared_with: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -59,6 +62,9 @@ class ProjectMeta:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "description": self.description,
+            "objective": self.objective,
+            "milestones": [dict(m) for m in self.milestones],
+            "shared_with": list(self.shared_with),
         }
 
     @classmethod
@@ -70,6 +76,9 @@ class ProjectMeta:
             created_at=float(data.get("created_at") or now),
             updated_at=float(data.get("updated_at") or now),
             description=str(data.get("description") or ""),
+            objective=str(data.get("objective") or ""),
+            milestones=[dict(m) for m in data.get("milestones") or [] if isinstance(m, dict)],
+            shared_with=[str(p) for p in data.get("shared_with") or [] if _SAFE_ID.match(str(p))],
         )
 
 
@@ -212,6 +221,42 @@ class ResearchWorkspace:
                 )
                 self._write_meta(self._meta[project_id])
             return graph
+
+    def has_project(self, project_id: str) -> bool:
+        project_id = sanitize_project_id(project_id)
+        with self._lock:
+            if project_id in self._meta:
+                return True
+            return self.persist and self._project_dir(project_id).exists()
+
+    def get_meta(self, project_id: str) -> ProjectMeta:
+        project_id = sanitize_project_id(project_id)
+        with self._lock:
+            if project_id not in self._meta:
+                self.get_graph(project_id)
+            return self._meta[project_id]
+
+    def update_meta(self, project_id: str, **changes: Any) -> ProjectMeta:
+        """Apply known field changes and persist meta.json."""
+        allowed = {"name", "description", "objective", "milestones", "shared_with"}
+        with self._lock:
+            meta = self.get_meta(project_id)
+            for key, value in changes.items():
+                if key in allowed:
+                    setattr(meta, key, value)
+            meta.updated_at = time.time()
+            self._write_meta(meta)
+            return meta
+
+    def reload_project(self, project_id: str) -> None:
+        """Drop cached state so the next access reads restored files."""
+        project_id = sanitize_project_id(project_id)
+        with self._lock:
+            self._graphs.pop(project_id, None)
+            meta_path = self._meta_path(project_id)
+            if self.persist and meta_path.exists():
+                payload = json.loads(meta_path.read_text(encoding="utf-8"))
+                self._meta[project_id] = ProjectMeta.from_dict(payload)
 
     def save_graph(self, project_id: str = DEFAULT_PROJECT_ID) -> None:
         if not self.persist or self._injected is not None:

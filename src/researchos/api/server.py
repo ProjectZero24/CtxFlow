@@ -44,6 +44,7 @@ from researchos.agents.synthesizer import SynthesizerAgent
 from researchos.agents.trace import TraceAgent
 from researchos.api.routes import artifacts as artifacts_routes
 from researchos.api.routes import chat as chat_routes
+from researchos.api.routes import claims as claims_routes
 from researchos.api.routes import datasets as datasets_routes
 from researchos.api.routes import notes as notes_routes
 from researchos.api.routes import papers as papers_routes
@@ -63,10 +64,11 @@ from researchos.api.schemas import (
 from researchos.gateway import ModelGateway, create_model_gateway
 from researchos.harness import ToolHarness
 from researchos.workstation import Workstation
+from researchos.activity import ActivityLog
 from researchos.orchestration.research_tasks import ResearchLimits
 from researchos.orchestration.workflow import build_orchestrator
 from researchos.graph_backend import PostgresGraphBackend, graph_backend_choice
-from researchos.persistence import ResearchWorkspace, new_run_id
+from researchos.persistence import ResearchWorkspace, new_run_id, sanitize_project_id
 from researchos.pipeline import make_router, redact_secrets
 from researchos.skills.graph_query import GraphQuerySkill
 from researchos.skills.literature_search import LiteratureSearchSkill
@@ -372,6 +374,7 @@ def create_app(
         workstation.register_skills(skill_registry, graph_for=workspace.get_graph, llm=llm)
         state["workstation"] = workstation
         app.state.workstation = workstation
+        state["activity"] = ActivityLog(workstation.store)
 
         tool_harness = ToolHarness(skill_registry)
         state["tool_harness"] = tool_harness
@@ -416,6 +419,7 @@ def create_app(
         runs_routes.set_app_state(state)
         datasets_routes.set_app_state(state)
         artifacts_routes.set_app_state(state)
+        claims_routes.set_app_state(state)
 
         yield
 
@@ -469,6 +473,7 @@ def create_app(
     app.include_router(runs_routes.router)
     app.include_router(datasets_routes.router)
     app.include_router(artifacts_routes.router)
+    app.include_router(claims_routes.router)
 
     # Root & Health Endpoints
     @app.get("/health", response_model=HealthResponse, tags=["system"])
@@ -626,6 +631,10 @@ def create_app(
 
         if not ws:
             raise HTTPException(503, detail="Workspace not initialized")
+        try:
+            project_id = sanitize_project_id(project_id)
+        except ValueError as exc:
+            raise HTTPException(400, detail=str(exc)) from exc
 
         run_id = new_run_id()
         started_at = time.time()
@@ -733,6 +742,17 @@ def create_app(
                         "message": "The answer was generated but could not be saved to conversation history.",
                     }
                 ]
+            activity = state.get("activity")
+            if activity is not None:
+                try:
+                    activity.record(project_id, "run_completed", {
+                        "run_id": run_id,
+                        "query": query[:300],
+                        "status": result.get("status"),
+                        "model_status": result.get("model_status"),
+                    })
+                except Exception:  # noqa: BLE001 - activity is best-effort
+                    logger.warning("Could not record run activity")
             result_holder["result"] = result
             loop.call_soon_threadsafe(event_queue.put_nowait, None)  # sentinel
 
@@ -740,11 +760,13 @@ def create_app(
             # Start the workflow in a background thread
             thread = threading.Thread(target=_run_workflow, daemon=True)
             thread.start()
+            last_seq = 0
 
             yield {
                 "event": "start",
                 "data": json.dumps({
                     "run_id": run_id,
+                    "seq": 0,
                     "query": query,
                     "project_id": project_id,
                     "session_id": session_id,
@@ -768,6 +790,7 @@ def create_app(
                     if ev is None:  # sentinel — workflow finished
                         break
 
+                    last_seq = max(last_seq, int(ev.get("seq") or 0))
                     yield {
                         "event": "task" if ev.get("event") == "task" else ev.get("stage", "stage"),
                         "data": json.dumps(redact_secrets(ev)),
@@ -782,6 +805,11 @@ def create_app(
                 "event": "done",
                 "data": json.dumps(redact_secrets({
                     "run_id": run_id,
+                    "project_id": project_id,
+                    "seq": max(
+                        [last_seq]
+                        + [int(e.get("seq") or 0) for e in result.get("events") or []]
+                    ) + 1,
                     "session_id": session_id,
                     "status": result.get("status", "unknown"),
                     "success": result.get("success", False),
@@ -804,6 +832,7 @@ def create_app(
                     "memory_selector": result.get("memory_selector", ""),
                     "memory_context_ids": result.get("memory_context_ids", []),
                     "memory_context": result.get("memory_context", []),
+                    "model_status": result.get("model_status", "skipped"),
                 })),
             }
 

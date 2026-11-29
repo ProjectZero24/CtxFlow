@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
-import tempfile
+import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from ctxflow.models import NodeStatus
 from researchos.api.schemas import (
     DemoSeedRequest,
     DemoSeedResponse,
+    DoiResolveRequest,
     EdgeResponse,
     GraphDataResponse,
     GraphPageResponse,
@@ -27,7 +28,19 @@ from researchos.api.schemas import (
     TraceStepResponse,
 )
 from researchos.api.graph_revision import bump_graph_revision, get_graph_revision
+from researchos.claims import SENTENCE_SPLIT_VERSION, claim_provenance
 from researchos.demo import seed_demo_corpus
+from researchos.ingest import (
+    MAX_INGEST_BYTES,
+    IngestError,
+    capabilities as ingest_capabilities,
+    ingest_document,
+)
+from researchos.persistence import sanitize_project_id
+from researchos.project_store import ProjectStore, sha256_bytes
+from researchos.skills import literature_search
+from researchos.skills.paper_reader import PaperReaderSkill, PaperSection
+from researchos.sources import SOURCE_NODE_TYPES, identity_key
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +82,10 @@ def _title_tags(title: str) -> set:
 
 def _resolve_ctxflow(project_id: str = "default") -> Any:
     """Return the project-scoped CtxFlow graph, falling back to the global."""
+    try:
+        sanitize_project_id(project_id)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from None
     ws = _app_state.get("workspace")
     if ws is not None:
         return ws.get_graph(project_id)
@@ -83,6 +100,27 @@ def _save_graph(project_id: str = "default") -> None:
     ws = _app_state.get("workspace")
     if ws is not None:
         ws.save_graph(project_id)
+
+
+def _log(project_id: str, kind: str, data: Dict[str, Any]) -> None:
+    log = _app_state.get("activity")
+    if log is not None:
+        log.record(project_id, kind, data)
+
+
+def _find_identity(ctxflow: Any, doi: str, arxiv_id: str) -> Optional[str]:
+    """Return an existing source node with the same DOI or arXiv identity."""
+    wanted = {key for key in (identity_key("doi", doi), identity_key("arxiv", arxiv_id)) if key}
+    if not wanted:
+        return None
+    for node in ctxflow.graph.all_nodes():
+        if node.node_type not in SOURCE_NODE_TYPES:
+            continue
+        metadata = node.metadata or {}
+        keys = {identity_key("doi", metadata.get("doi")), identity_key("arxiv", metadata.get("arxiv_id"))}
+        if wanted & keys:
+            return node.id
+    return None
 
 
 @router.post("/demo/seed", response_model=DemoSeedResponse)
@@ -113,6 +151,17 @@ async def seed_demo(request: DemoSeedRequest) -> DemoSeedResponse:
 async def ingest_paper(request: PaperIngestRequest) -> PaperIngestResponse:
     """Ingest a paper into the knowledge graph."""
     ctxflow = _resolve_ctxflow(request.project_id)
+
+    existing = _find_identity(ctxflow, request.doi, request.arxiv_id)
+    if existing is not None:
+        return PaperIngestResponse(
+            success=True,
+            paper_node_id=existing,
+            project_id=request.project_id,
+            status="duplicate",
+            duplicate_of=existing,
+            message="A source with the same DOI/arXiv identity is already in this project.",
+        )
 
     try:
         # Create paper reference node
@@ -148,6 +197,7 @@ async def ingest_paper(request: PaperIngestRequest) -> PaperIngestResponse:
         text_to_process = request.abstract or request.content
 
         if text_to_process:
+            text_hash = sha256_bytes(text_to_process.encode("utf-8"))
             sentences = re.split(r'(?<=[.!?])\s+', text_to_process)
             for sentence in sentences:
                 sentence = sentence.strip()
@@ -164,6 +214,12 @@ async def ingest_paper(request: PaperIngestRequest) -> PaperIngestResponse:
                         "project_id": request.project_id,
                         "source_paper": request.title,
                         "source_doi": request.doi,
+                        **claim_provenance(
+                            "sentence_split",
+                            SENTENCE_SPLIT_VERSION,
+                            section="abstract" if request.abstract else "content",
+                            source_content_hash=text_hash,
+                        ),
                     },
                     check_contradictions=True,
                 )
@@ -173,6 +229,9 @@ async def ingest_paper(request: PaperIngestRequest) -> PaperIngestResponse:
             0, _superseded_count(ctxflow) - superseded_before
         )
         _save_graph(request.project_id)
+        _log(request.project_id, "paper_ingested", {
+            "source_id": paper_node_id, "title": request.title, "claims": len(claim_ids),
+        })
 
         return PaperIngestResponse(
             success=True,
@@ -187,65 +246,138 @@ async def ingest_paper(request: PaperIngestRequest) -> PaperIngestResponse:
         raise HTTPException(500, detail=str(exc))
 
 
+@router.post("/papers/resolve-doi")
+async def resolve_doi_route(request: DoiResolveRequest) -> dict:
+    """Look up a DOI on Crossref and optionally ingest it (deduped by identity)."""
+    ctxflow = _resolve_ctxflow(request.project_id)
+    try:
+        paper = await run_in_threadpool(literature_search.resolve_doi, request.doi)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 — upstream outage is not a client error
+        raise HTTPException(502, detail=f"Crossref lookup failed: {type(exc).__name__}: {exc}"[:500]) from None
+    if paper is None:
+        raise HTTPException(404, detail=f"Crossref has no record for DOI {request.doi!r}.")
+    record = {
+        "title": paper.title, "authors": paper.authors, "abstract": paper.abstract,
+        "year": paper.year, "doi": paper.doi, "url": paper.url,
+        "venue": paper.metadata.get("venue", ""), "provider": "crossref",
+    }
+    ingested = None
+    if request.ingest:
+        ingested = await ingest_paper(
+            PaperIngestRequest(
+                project_id=request.project_id, title=paper.title or paper.doi,
+                abstract=paper.abstract, authors=paper.authors, year=paper.year,
+                doi=paper.doi, url=paper.url,
+            )
+        )
+        node = ctxflow.graph.get_node(ingested.paper_node_id)
+        if node is not None and ingested.status != "duplicate":
+            node.metadata = {**(node.metadata or {}), "venue": record["venue"], "provider": "crossref"}
+            _save_graph(request.project_id)
+    return {"paper": record, "ingested": ingested.model_dump() if ingested else None}
+
+
+@router.get("/papers/ingestors")
+async def list_ingestors() -> dict:
+    """Document parsers and whether each is installed."""
+    return {"ingestors": ingest_capabilities()}
+
+
+_INGEST_STATUS = {"empty": 400, "too_large": 413, "tabular": 415, "unsupported": 415}
+
+
+def _upload_dir(project_id: str, digest: str) -> Optional[Path]:
+    workstation = _app_state.get("workstation")
+    if workstation is None:
+        return None
+    return workstation.store.kind_dir(project_id, "uploads", digest)
+
+
 @router.post("/papers/upload", response_model=PaperIngestResponse)
 async def upload_paper(
     file: UploadFile = File(...),
     project_id: str = Form("default"),
     title: str = Form(""),
 ) -> PaperIngestResponse:
-    """Parse a PDF with the Paper Reader skill and ingest its claims."""
+    """Parse a PDF, Markdown, HTML, text or DOCX upload and ingest its claims."""
     ctxflow = _resolve_ctxflow(project_id)
+    filename = Path(file.filename or "upload").name
+    payload = await file.read(MAX_INGEST_BYTES + 1)
+    digest = sha256_bytes(payload) if payload else ""
 
-    paper_reader = _app_state.get("paper_reader")
-    if paper_reader is None:
-        raise HTTPException(503, detail="Paper Reader skill not initialized")
+    upload_dir = _upload_dir(project_id, digest) if digest else None
+    if upload_dir is not None:
+        previous = ProjectStore.read_json(upload_dir / "upload.json")
+        if isinstance(previous, dict) and ctxflow.graph.get_node(str(previous.get("paper_node_id"))):
+            return PaperIngestResponse(
+                success=True,
+                paper_node_id=previous["paper_node_id"],
+                claim_node_ids=list(previous.get("claim_node_ids") or []),
+                project_id=project_id,
+                status="duplicate",
+                duplicate_of=previous["paper_node_id"],
+                content_hash=digest,
+                media_type=str(previous.get("media_type") or ""),
+                parser=str(previous.get("parser") or ""),
+                message=f"'{filename}' was already ingested; returning the existing source.",
+            )
 
-    payload = await file.read()
-    if not payload:
-        raise HTTPException(400, detail="Uploaded file is empty")
-
-    suffix = Path(file.filename or "paper.pdf").suffix or ".pdf"
-    temp_path = ""
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
-            handle.write(payload)
-            temp_path = handle.name
-
-        info = paper_reader.read_pdf(temp_path)
-        extracted = paper_reader.extract_claims(temp_path)
-    except ImportError as exc:
+        result = await run_in_threadpool(ingest_document, payload, filename)
+    except IngestError as exc:
+        if exc.code == "unavailable":
+            raise HTTPException(
+                422,
+                detail={
+                    "status": "unavailable",
+                    "parser": exc.parser,
+                    "message": str(exc),
+                    "install": "pip install ctxflow[documents]" if exc.parser == "python-docx"
+                    else "pip install ctxflow[researchos]",
+                },
+            ) from None
+        raise HTTPException(_INGEST_STATUS.get(exc.code, 400), detail=str(exc)) from None
+    if result.status == "error":
         raise HTTPException(
-            503,
-            detail=(
-                "PDF parsing requires PyMuPDF. Install it with "
-                "`pip install ctxflow[researchos]`."
-            ),
-        ) from exc
-    except Exception as exc:
-        logger.error("Paper upload failed: %s", exc, exc_info=True)
-        raise HTTPException(500, detail=str(exc))
-    finally:
-        if temp_path:
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
+            422,
+            detail={"status": "error", "parser": result.parser, "message": "; ".join(result.warnings)},
+        )
 
-    paper_title = title.strip() or info.get("title") or Path(
-        file.filename or "Untitled paper"
-    ).stem
+    paper_reader = _app_state.get("paper_reader") or PaperReaderSkill()
+    sections = [
+        PaperSection(title=s.title, text=s.text, page_numbers=[s.page] if s.page else [])
+        for s in result.sections
+    ]
+    try:
+        extracted = await run_in_threadpool(paper_reader.extract_claims_from_sections, sections)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Claim extraction failed: %s", exc, exc_info=True)
+        raise HTTPException(500, detail=f"Claim extraction failed: {exc}") from None
+    method = "llm_sections" if getattr(paper_reader, "_llm", None) else "heuristic_sentences"
+    extractor_version = f"{result.parser}@{result.parser_version}"
+
+    paper_title = title.strip() or result.title or Path(filename).stem or "Untitled document"
     paper_tags = _title_tags(paper_title)
     superseded_before = _superseded_count(ctxflow)
 
     paper_node_id = ctxflow.ingest(
-        content=f"Paper: {paper_title}\n\n{info.get('full_text', '')[:5000]}",
+        content=f"Paper: {paper_title}\n\n{result.full_text[:5000]}",
         node_type="paper",
         tags=paper_tags,
         metadata={
             "project_id": project_id,
             "title": paper_title,
-            "filename": file.filename or "",
-            "page_count": info.get("page_count", 0),
+            "filename": filename,
+            "page_count": result.page_count or 0,
+            "full_text_available": True,
+            "content_hash": digest,
+            "media_type": result.media_type,
+            "parser": result.parser,
+            "parser_version": result.parser_version,
+            "ingest_status": result.status,
+            "reference_count": len(result.references),
         },
         check_contradictions=False,
     )
@@ -262,9 +394,15 @@ async def upload_paper(
             metadata={
                 "project_id": project_id,
                 "source_paper": paper_title,
+                "source_paper_node_id": paper_node_id,
                 "confidence": claim.confidence,
-                "section": claim.source_section,
-                "page": claim.page_number,
+                **claim_provenance(
+                    method,
+                    extractor_version,
+                    page=claim.page_number,
+                    section=claim.source_section,
+                    source_content_hash=digest,
+                ),
             },
             check_contradictions=True,
         )
@@ -273,14 +411,40 @@ async def upload_paper(
     contradictions = max(0, _superseded_count(ctxflow) - superseded_before)
     _save_graph(project_id)
 
+    if upload_dir is not None:
+        workstation = _app_state["workstation"]
+        suffix = Path(filename).suffix.lower()[:10] or ".bin"
+        workstation.store.write_bytes(upload_dir / f"original{suffix}", payload)
+        workstation.store.write_json(
+            upload_dir / "upload.json",
+            {
+                "content_hash": digest,
+                "filename": filename,
+                "size_bytes": len(payload),
+                "paper_node_id": paper_node_id,
+                "claim_node_ids": claim_ids,
+                **result.to_dict(),
+                "ingested_at": time.time(),
+            },
+        )
+    _log(project_id, "document_ingested", {
+        "source_id": paper_node_id, "filename": filename, "parser": result.parser,
+        "status": result.status, "claims": len(claim_ids),
+    })
+
     return PaperIngestResponse(
         success=True,
         paper_node_id=paper_node_id,
         claim_node_ids=claim_ids,
         contradictions_found=contradictions,
         project_id=project_id,
+        status=result.status,
+        warnings=result.warnings,
+        content_hash=digest,
+        media_type=result.media_type,
+        parser=result.parser,
         message=(
-            f"Ingested PDF '{paper_title}' with {len(claim_ids)} claims."
+            f"Ingested {result.parser} document '{paper_title}' with {len(claim_ids)} claims."
         ),
     )
 

@@ -8,6 +8,138 @@ export interface ProjectMeta {
   updated_at: number;
   nodes: number;
   edges: number;
+  objective?: string;
+  milestones?: Milestone[];
+  shared_with?: string[];
+}
+
+export interface Milestone {
+  id: string;
+  title: string;
+  due?: string | null;
+  status: "open" | "done" | "dropped";
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ActivityEntry {
+  id: string;
+  project_id: string;
+  kind: string;
+  actor: string;
+  at: number;
+  data: Record<string, unknown>;
+}
+
+export interface ProjectOverview {
+  project: ProjectMeta;
+  counts: Record<string, number>;
+  claims_by_review: Record<ReviewStatus, number>;
+  claims_by_status: Record<string, number>;
+  milestones: { open: number; done: number; next: Milestone | null };
+  stale_artifacts: { artifact_id: string; title: string; reasons: string[] }[];
+  recent_runs: { run_id: string; query: string; status: string; model_status?: string; started_at: number }[];
+  recent_activity: ActivityEntry[];
+  notices: { level: "info" | "warning"; message: string }[];
+}
+
+export type ReviewStatus = "accepted" | "rejected" | "unreviewed";
+
+export interface ClaimSummary {
+  claim_id: string;
+  text: string;
+  node_type: string;
+  status: string;
+  origin: string;
+  review_status: ReviewStatus;
+  extraction_method?: string | null;
+  extractor_version?: string | null;
+  page?: number | null;
+  section?: string | null;
+  source_ids: string[];
+  source_title: string;
+  reviewed_at?: number | null;
+  timestamp: number;
+}
+
+export interface ClaimList {
+  claims: ClaimSummary[];
+  total: number;
+  offset: number;
+  limit: number;
+  review_counts: Record<ReviewStatus, number>;
+}
+
+export interface RelatedClaim {
+  node_id: string;
+  relation: string;
+  direction: "in" | "out";
+  text: string;
+  status: string;
+}
+
+export interface ClaimDetail extends ClaimSummary {
+  source?: SourceRecord | null;
+  source_content_hash?: string | null;
+  superseded_by?: string | null;
+  contradictions: RelatedClaim[];
+  supersessions: RelatedClaim[];
+  review_note: string;
+  reviewed_by?: string | null;
+  review_history: { from: ReviewStatus; to: ReviewStatus; note?: string; actor?: string; at: number }[];
+}
+
+export interface SourceRecord {
+  source_id: string;
+  citation_key: string;
+  title: string;
+  authors: string[];
+  year?: number | null;
+  doi?: string | null;
+  arxiv_id?: string | null;
+  url?: string | null;
+  venue?: string | null;
+  status: string;
+  access_level?: string;
+  claim_count: number;
+  provider?: string;
+  version: number;
+}
+
+export interface IngestorInfo {
+  parser: string;
+  version: string;
+  media_type: string;
+  extensions: string[];
+  available: boolean;
+}
+
+export interface PaperIngestResult {
+  paper_node_id: string;
+  claim_node_ids: string[];
+  message: string;
+  status?: string;
+  warnings?: string[];
+  duplicate_of?: string | null;
+  parser?: string | null;
+  media_type?: string | null;
+}
+
+export interface CrossSearchResult {
+  query: string;
+  requester: string;
+  projects_searched: string[];
+  results: {
+    project_id: string;
+    project_name: string;
+    shared: boolean;
+    node_id: string;
+    node_type: string;
+    text: string;
+    score: number;
+    review_status?: ReviewStatus | null;
+  }[];
+  errors: { project_id: string; error: string }[];
 }
 
 export interface RunRecord {
@@ -31,6 +163,7 @@ export interface RunRecord {
   citations?: Citation[];
   errors: string[];
   degraded: boolean;
+  model_status?: string;
   started_at: number;
   ended_at?: number;
   events?: WorkflowEvent[];
@@ -237,6 +370,7 @@ export interface ChatMessage {
   cited_nodes?: string[];
   alerts?: Alert[];
   verdict?: string;
+  model_status?: string;
   external_search?: ExternalSearch;
   context_usage?: ContextUsage;
   sources?: SourceInfo[];

@@ -375,6 +375,13 @@ block.
 **Acceptance:** recorded staging restore; no destructive test against source
 data; each simulated failure is visible and has a bounded recovery behavior.
 
+**Progress (partial):** SSE events carry a monotonic `seq` and `project_id`;
+model failures reach run records, SSE and chat as `model_status`
+(`ok`/`disabled`/`skipped`/`error`/`invalid_output`) and degrade the run instead
+of reporting success. `docs/runbooks/rollback.md` documents the state inventory,
+pre-deploy backup, rollback and single-project restore. Not done: a recorded
+staging restore and measured latency/resource figures.
+
 ### P4 — One narrow acquisition-to-evidence vertical slice
 
 Only after P0–P3: choose one provider (arXiv is already integrated), one
@@ -392,6 +399,13 @@ claims). Implement:
    provenance coverage, and citation correctness.
 
 Do not begin P5 onward until this slice is trustworthy.
+
+**Progress (partial):** extracted claims carry source, page/section, method and
+extractor version and start `unreviewed`. `/api/claims` lists,
+filters and paginates claims; review accepts/rejects/resets with a note and an
+auditable history. Rejected claims are excluded from retrieval evidence and
+citations. The Evidence tab shows provenance, contradictions/supersessions and
+review controls. Not done: a labeled extraction precision/recall evaluation.
 
 ### P5 — Full ingestion and source registry
 
@@ -420,9 +434,14 @@ a citation key that never changes once assigned. `ocr.py` stores uploaded PDFs
 immutably (sha256) and extracts page-located text via the PyMuPDF text layer,
 Tesseract (through PyMuPDF) or the Nougat CLI; blank/scanned pages make the
 result `partial`, a missing engine is `unavailable`. CSV/TSV/JSON/XLSX/Parquet go
-to the dataset registry (P7). Not done: GROBID/Docling sections, references and
-tables; Crossref/DOI resolution and cross-provider deduplication; HTML/DOCX
-ingestion; a labeled extraction-quality sample.
+to the dataset registry (P7). An `Ingestor` interface now routes PDF, HTML,
+Markdown, text and DOCX (optional `python-docx`, else `unavailable`) through one
+upload endpoint with size limits; parser failure is `partial`/`error`, never an
+empty success. DOI metadata resolves through Crossref, and sources are
+deduplicated by DOI/arXiv id and content hash (a re-upload returns `duplicate`).
+The Sources tab exposes upload, ingestor availability, DOI resolution and BibTeX.
+Not done: GROBID/Docling sections, references and tables; a labeled
+extraction-quality sample.
 
 ### P6 — Artifact and LaTeX engine
 
@@ -537,10 +556,17 @@ changed/removed sources and claims, newer dataset versions and missing
 analyses/charts, and `build(refresh_inputs=True)` re-runs the same analyses and
 charts on the latest dataset versions before rebuilding. A bounded Lean adapter
 (`proof.py`) screens out code-executing commands and reports
-`verified`/`failed`/`rejected`/`unavailable` with axioms and diagnostics. Not
-done: objectives/milestones/decision history in the project record,
-cross-workspace retrieval policy, workspace-level export, and an end-to-end
-objective -> report workflow in the research graph.
+`verified`/`failed`/`rejected`/`unavailable` with axioms and diagnostics. Project
+records now hold an objective and milestones; decisions, uploads, transforms,
+analyses (experiment history with dataset version and parameters), charts,
+artifact builds, reviews and runs are logged to a per-project activity log.
+`/overview` and `/lineage` summarise health and source -> claim -> dataset ->
+analysis -> chart -> artifact links. Cross-workspace search is default-deny and
+only reads projects that explicitly share with the requester. Projects export to
+a checksummed zip and import restore-only with path, size and manifest checks.
+The UI adds Overview, Sources, Evidence and Activity tabs. Not done: an
+end-to-end objective -> report workflow in the research graph and durable
+checkpoint resume.
 
 ## 6. Cross-cutting acceptance criteria
 
@@ -590,7 +616,8 @@ These invariants apply to every phase:
 
 Use this plan for sequencing and verified system boundaries. Use
 [`read.md`](read.md) for product direction, and accepted ADRs for binding
-architecture decisions. Update this document when a code-level
+architecture decisions. Use [`MVP_SYSTEM_DESIGN.md`](MVP_SYSTEM_DESIGN.md) for
+the end-to-end workspace scope and system invariants. Update this document when a code-level
 acceptance gate passes; do not mark a phase complete based only on planned work
 or a feature flag existing.
 

@@ -1,13 +1,22 @@
 // API client — thin wrappers over fetch
 
 import type {
+  ActivityEntry,
   AnalysisResult,
   ArtifactRecord,
   ArtifactSummary,
   ChartRecord,
+  ClaimDetail,
+  ClaimList,
+  CrossSearchResult,
   DatasetManifest,
   DatasetVersion,
+  IngestorInfo,
   OperationInfo,
+  PaperIngestResult,
+  ProjectOverview,
+  ReviewStatus,
+  SourceRecord,
   Staleness,
   WorkstationCapabilities,
   HealthResponse,
@@ -27,13 +36,33 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     body = await res.json();
   } catch {}
   if (!res.ok) {
-    const detail =
+    const raw =
       body && typeof body === "object" && "detail" in body
-        ? (body as { detail: string }).detail
+        ? (body as { detail: unknown }).detail
         : `${res.status} ${res.statusText}`;
-    throw new Error(detail);
+    throw new Error(errorText(raw));
   }
   return body as T;
+}
+
+function errorText(detail: unknown): string {
+  if (typeof detail === "string") return detail;
+  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const d = detail as { message?: string; install?: string };
+    if (d.message) return d.install ? `${d.message} (${d.install})` : d.message;
+  }
+  if (Array.isArray(detail)) {
+    return detail.map((e) => (e && typeof e === "object" && "msg" in e ? String(e.msg) : String(e))).join("; ");
+  }
+  return JSON.stringify(detail);
+}
+
+function send<T>(path: string, method: string, body: unknown): Promise<T> {
+  return request<T>(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
 function post<T>(path: string, body: unknown): Promise<T> {
@@ -54,6 +83,51 @@ export const api = {
       ),
     create: (data: { project_id: string; name?: string; description?: string }) =>
       post<ProjectMeta>("/api/projects", data),
+    get: (project_id: string) => request<ProjectMeta>(`/api/projects/${q(project_id)}`, { cache: "no-store" }),
+    update: (project_id: string, data: { name?: string; description?: string; objective?: string }) =>
+      send<ProjectMeta>(`/api/projects/${q(project_id)}`, "PATCH", data),
+    addMilestone: (project_id: string, data: { title: string; due?: string | null }) =>
+      post<ProjectMeta>(`/api/projects/${q(project_id)}/milestones`, data),
+    updateMilestone: (project_id: string, milestone_id: string, data: { title?: string; due?: string; status?: string }) =>
+      send<ProjectMeta>(`/api/projects/${q(project_id)}/milestones/${q(milestone_id)}`, "PATCH", data),
+    decision: (project_id: string, data: { title: string; rationale?: string; alternatives?: string[]; linked_ids?: string[] }) =>
+      post<ActivityEntry>(`/api/projects/${q(project_id)}/decisions`, data),
+    activity: (project_id: string, kind?: string, limit = 200, before?: number) =>
+      request<{ entries: ActivityEntry[] }>(
+        `/api/projects/${q(project_id)}/activity?limit=${limit}` + (kind ? `&kind=${q(kind)}` : "") +
+          (before !== undefined ? `&before=${before}` : ""),
+        { cache: "no-store" }
+      ).then((d) => d.entries),
+    overview: (project_id: string) =>
+      request<ProjectOverview>(`/api/projects/${q(project_id)}/overview`, { cache: "no-store" }),
+    sharing: (project_id: string, shared_with: string[]) =>
+      send<ProjectMeta>(`/api/projects/${q(project_id)}/sharing`, "PUT", { shared_with }),
+    crossSearch: (project_id: string, query: string, limit = 10) =>
+      post<CrossSearchResult>(`/api/projects/${q(project_id)}/cross-search`, { query, limit }),
+    exportUrl: (project_id: string) => `/api/projects/${q(project_id)}/export`,
+    importArchive: (form: FormData) =>
+      request<{ project_id: string; files: number; runs: number }>("/api/projects/import", { method: "POST", body: form }),
+  },
+
+  claims: {
+    list: (project_id: string, opts: { review?: ReviewStatus | ""; source_id?: string; q?: string; offset?: number; limit?: number } = {}) => {
+      const qs = new URLSearchParams({ project_id, offset: String(opts.offset ?? 0), limit: String(opts.limit ?? 50) });
+      if (opts.review) qs.set("review_status", opts.review);
+      if (opts.source_id) qs.set("source_id", opts.source_id);
+      if (opts.q) qs.set("q", opts.q);
+      return request<ClaimList>(`/api/claims?${qs}`, { cache: "no-store" });
+    },
+    get: (project_id: string, claim_id: string) =>
+      request<ClaimDetail>(`/api/claims/${q(claim_id)}?project_id=${q(project_id)}`, { cache: "no-store" }),
+    review: (project_id: string, claim_id: string, decision: ReviewStatus, note = "") =>
+      post<ClaimDetail>(`/api/claims/${q(claim_id)}/review`, { project_id, decision, note }),
+  },
+
+  sources: {
+    list: (project_id: string) =>
+      request<{ sources: SourceRecord[] }>(`/api/sources?project_id=${q(project_id)}`, { cache: "no-store" })
+        .then((d) => d.sources),
+    bibtexUrl: (project_id: string) => `/api/sources/bibtex?project_id=${q(project_id)}`,
   },
 
   runs: {
@@ -65,7 +139,10 @@ export const api = {
         (d) => d.runs
       );
     },
-    get: (run_id: string) => request<RunRecord>(`/api/runs/${run_id}`),
+    get: (run_id: string, project_id?: string) =>
+      request<RunRecord>(
+        `/api/runs/${q(run_id)}` + (project_id ? `?project_id=${q(project_id)}` : "")
+      ),
   },
 
   papers: {
@@ -76,12 +153,17 @@ export const api = {
       authors?: string[];
       year?: number | null;
       doi?: string;
-    }) => post<{ paper_node_id: string; claim_node_ids: string[]; message: string }>("/api/papers/ingest", data),
+    }) => post<PaperIngestResult>("/api/papers/ingest", data),
     uploadForm: (form: FormData) =>
-      request<{ paper_node_id: string; claim_node_ids: string[]; message: string }>("/api/papers/upload", {
+      request<PaperIngestResult>("/api/papers/upload", {
         method: "POST",
         body: form,
       }),
+    resolveDoi: (project_id: string, doi: string, ingest = true) =>
+      post<{ paper: Record<string, unknown>; ingested: PaperIngestResult | null }>(
+        "/api/papers/resolve-doi", { project_id, doi, ingest }
+      ),
+    ingestors: () => request<{ ingestors: IngestorInfo[] }>("/api/papers/ingestors").then((d) => d.ingestors),
   },
 
   notes: {

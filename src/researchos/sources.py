@@ -59,11 +59,29 @@ def _title(node: Any) -> str:
     return re.sub(r"^Paper:\s*", "", first[0]).strip() if first else node.id
 
 
+def normalize_doi(value: Any) -> str:
+    doi = str(value or "").strip().lower()
+    doi = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:\s*)", "", doi)
+    return doi
+
+
+def normalize_arxiv(value: Any) -> str:
+    arxiv = str(value or "").strip()
+    arxiv = re.sub(r"^(https?://arxiv\.org/(abs|pdf)/|arxiv:\s*)", "", arxiv, flags=re.I)
+    arxiv = re.sub(r"\.pdf$", "", arxiv, flags=re.I)
+    return re.sub(r"v\d+$", "", arxiv).lower()
+
+
+def identity_key(scheme: str, value: Any) -> str:
+    """Comparable identity (``doi:...`` / ``arxiv:...``) or ``""`` when empty."""
+    normalized = normalize_doi(value) if scheme == "doi" else normalize_arxiv(value)
+    return f"{scheme}:{normalized}" if normalized else ""
+
+
 def _identity(node: Any) -> Dict[str, str]:
     metadata = node.metadata or {}
-    doi = str(metadata.get("doi") or "").strip().lower()
+    doi = normalize_doi(metadata.get("doi"))
     if doi:
-        doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", doi)
         return {"scheme": "doi", "value": doi}
     arxiv = str(metadata.get("arxiv_id") or "").strip()
     if arxiv:
@@ -235,6 +253,8 @@ class SourceRegistry:
                 raise SourceError(f"Source {ref_id!r} is not registered; sync the registry first.")
             return record, None
         sources = claim_sources(graph, node.id)
+        if str((node.metadata or {}).get("review_status") or "") == "rejected":
+            raise SourceError(f"Claim {ref_id!r} was rejected in review and cannot be cited.")
         if not sources:
             raise SourceError(
                 f"Claim {ref_id!r} has no source paper; unsourced claims cannot be cited."

@@ -270,6 +270,10 @@ agents (Retriever → Reader → Synthesizer → Critic), four schema-registered
 skills, a FastAPI backend, a bundled Research Trace UI, and an evaluation
 harness with two flat-RAG baselines.
 
+The end-to-end workspace design is in
+[`docs/MVP_SYSTEM_DESIGN.md`](docs/MVP_SYSTEM_DESIGN.md); [`docs/Executionplan.md`](docs/Executionplan.md)
+tracks its implementation phases and verified status.
+
 ### Install and run
 
 ```bash
@@ -287,6 +291,11 @@ Open <http://127.0.0.1:8000>. The workspace exposes:
 | Agent chat (SSE also at `/api/stream`) | `POST /api/chat` |
 | Paper ingestion (metadata + abstract) | `POST /api/papers/ingest` |
 | PDF ingestion (Paper Reader skill) | `POST /api/papers/upload` |
+| Document upload (PDF/HTML/Markdown/text/DOCX), ingestors, DOI lookup | `POST /api/papers/upload`, `GET /api/papers/ingestors`, `POST /api/papers/resolve-doi` |
+| Claims and review (`?project_id=`) | `GET /api/claims`, `GET /api/claims/{id}`, `POST /api/claims/{id}/review` |
+| Project objective, milestones, decisions, activity | `PATCH /api/projects/{id}`, `POST .../milestones`, `POST .../decisions`, `GET .../activity` |
+| Overview, lineage, sharing, cross-search | `GET .../overview`, `GET .../lineage`, `PUT .../sharing`, `POST .../cross-search` |
+| Project export / restore-only import | `GET /api/projects/{id}/export`, `POST /api/projects/import` |
 | Researcher notes | `POST/GET /api/notes` |
 | Graph data / stats | `GET /api/graph/data`, `GET /api/graph/stats` |
 | Research Trace | `POST /api/trace` |
