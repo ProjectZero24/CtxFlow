@@ -275,17 +275,19 @@ def plan_query(
     providers: Sequence[str],
     llm: Any = None,
     max_tasks: int = 4,
+    force_model: bool = False,
 ) -> ResearchPlan:
     """Build the validated plan for *question*.
 
-    The model is consulted only for compound questions; a missing, failing, or
+    The model is consulted only for compound questions (or every question when
+    ``force_model`` is set, as deep research does); a missing, failing, or
     non-conforming model falls back to the deterministic splitter.
     """
     providers = tuple(providers)
     parts = split_question(question, max_parts=max_tasks)
     complete_json = getattr(llm, "complete_json", None)
 
-    if len(parts) >= 2 and callable(complete_json) and llm_planning_enabled():
+    if (len(parts) >= 2 or force_model) and callable(complete_json) and llm_planning_enabled():
         try:
             parsed = complete_json(f"Question: {question}", system=_PLANNER_SYSTEM)
             raw = parsed.get("subtasks") if isinstance(parsed, dict) else None

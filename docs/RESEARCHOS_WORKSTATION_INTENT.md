@@ -210,8 +210,10 @@ memory-context decision adapter and the default coordinator signal: the
 coordinator (`researchos.coordinator`) asks it to pick one action from a
 rule-computed eligible set, falls back to rules on timeout, error, invalid or
 low-confidence answers, and keeps execution, budgets and stop conditions
-deterministic. Its judge and broader router roles, and a measured comparison
-of its coordinator choices against rules, remain future requirements.
+deterministic. It can also route chat turns among the allowed routes
+(`RESEARCHOS_TURN_ROUTER=laya`, see `researchos.orchestration.turn_router`)
+under the same fallback rules. Its judge role, and a measured comparison of its
+coordinator and routing choices against rules, remain future requirements.
 
 ## 5. Capability requirements
 

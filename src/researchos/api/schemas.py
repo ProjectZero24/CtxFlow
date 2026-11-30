@@ -545,6 +545,12 @@ class RunResponse(BaseModel):
     model_status: str = ""
     memory_selector: str = ""
     memory_context_ids: List[str] = Field(default_factory=list)
+    route: str = "research"
+    route_decision: Dict[str, Any] = Field(default_factory=dict)
+    context_budget: Dict[str, Any] = Field(default_factory=dict)
+    subagent_findings: List[Dict[str, Any]] = Field(default_factory=list)
+    thinking: str = ""
+    structured: Dict[str, Any] = Field(default_factory=dict)
     events: List[Dict[str, Any]] = Field(default_factory=list)
     graph_nodes: int = 0
     graph_edges: int = 0

@@ -122,7 +122,16 @@ class TestConfiguration:
         assert cfg.timeout_s == 20.0
         assert cfg.max_retries == 2
         assert cfg.temperature == 0.0
-        assert cfg.max_tokens == 512
+        assert cfg.max_tokens == 2048
+
+    def test_completion_limit_can_be_configured(self):
+        cfg = load_model_config(
+            {
+                "RESEARCHOS_MODEL_PROVIDER": "ollama",
+                "RESEARCHOS_MODEL_MAX_TOKENS": "4096",
+            }
+        )
+        assert cfg.max_tokens == 4096
 
     def test_provider_and_overrides(self):
         cfg = load_model_config(
@@ -159,6 +168,8 @@ class TestConfiguration:
             ({"RESEARCHOS_MODEL_TIMEOUT_S": "0", "GROQ_API_KEY": "k"}, "> 0"),
             ({"RESEARCHOS_MAX_RETRIES": "-1", "GROQ_API_KEY": "k"}, ">= 0"),
             ({"RESEARCHOS_MAX_RETRIES": "1000", "GROQ_API_KEY": "k"}, "<= 10"),
+            ({"RESEARCHOS_MODEL_MAX_TOKENS": "not-a-number", "GROQ_API_KEY": "k"}, "integer"),
+            ({"RESEARCHOS_MODEL_MAX_TOKENS": "0", "GROQ_API_KEY": "k"}, "> 0"),
         ],
     )
     def test_invalid_config_raises(self, env, message):
@@ -216,7 +227,7 @@ class TestCompletion:
         sent = client.completions.calls[0]
         assert sent["model"] == "test-model"
         assert sent["temperature"] == 0.0
-        assert sent["max_tokens"] == 512
+        assert sent["max_tokens"] == 2048
         assert sent["messages"] == [
             {"role": "system", "content": "system"},
             {"role": "user", "content": "prompt"},
@@ -239,6 +250,29 @@ class TestCompletion:
             "role": "system",
             "content": "be terse",
         }
+
+    def test_stream_yields_reasoning_and_content_and_records_usage(self):
+        def chunk(content=None, reasoning=None):
+            delta = SimpleNamespace(content=content, reasoning=reasoning)
+            return SimpleNamespace(choices=[SimpleNamespace(delta=delta)], usage=None)
+
+        gateway, client, _ = gateway_with(
+            [[chunk(reasoning="think"), chunk(content="Hel"), chunk(content="lo")]]
+        )
+
+        assert list(gateway.stream("prompt")) == [
+            ("reasoning", "think"),
+            ("content", "Hel"),
+            ("content", "lo"),
+        ]
+        assert client.completions.calls[0]["stream"] is True
+        assert gateway.usage()["calls"] == 1
+        assert gateway.context_window == 32_768  # unknown model id: conservative default
+
+        empty, _, _ = gateway_with([[chunk(reasoning="only thinking")]])
+        with pytest.raises(ModelCallError, match="empty"):
+            list(empty.stream("prompt"))
+        assert empty.usage()["failures"] == 1
 
     def test_per_call_temperature_is_validated(self):
         gateway, client, _ = gateway_with([response("ok")])

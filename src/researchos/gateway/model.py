@@ -30,7 +30,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +133,46 @@ PROVIDER_PRESETS: Dict[str, ProviderPreset] = {
 }
 
 
+# Context windows (input + output tokens) of commonly used models, matched by
+# substring of the lower-cased model id. Providers can serve a smaller window
+# than the model supports, so RESEARCHOS_MODEL_CONTEXT_WINDOW always wins.
+MODEL_CONTEXT_WINDOWS: Tuple[Tuple[str, int], ...] = (
+    ("gemini", 1_048_576),
+    ("gpt-4.1", 1_047_576),
+    ("llama-4", 131_072),
+    ("claude", 200_000),
+    ("gpt-oss", 131_072),
+    ("gpt-4o", 128_000),
+    ("o3", 200_000),
+    ("o4", 200_000),
+    ("llama-3.3", 131_072),
+    ("llama-3.1", 131_072),
+    ("deepseek", 128_000),
+    ("kimi", 131_072),
+    ("qwen3", 32_768),
+    ("qwen2.5", 32_768),
+    ("mistral", 32_768),
+    ("gemma", 32_768),
+)
+DEFAULT_CONTEXT_WINDOW = 32_768
+# Ollama serves its configured num_ctx, which is far below the model maximum
+# unless the operator raises it; assume a conservative window.
+OLLAMA_CONTEXT_WINDOW = 8_192
+DEFAULT_MAX_OUTPUT_TOKENS = 2_048
+
+
+def known_context_window(provider: str, model_id: str) -> int:
+    """Best-known context window for ``model_id`` served by ``provider``."""
+
+    if provider == "ollama":
+        return OLLAMA_CONTEXT_WINDOW
+    lowered = model_id.lower()
+    for marker, window in MODEL_CONTEXT_WINDOWS:
+        if marker in lowered:
+            return window
+    return DEFAULT_CONTEXT_WINDOW
+
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -164,9 +204,12 @@ class ModelConfig:
     timeout_s: float = 20.0
     max_retries: int = 2
     temperature: float = 0.0
-    max_tokens: int = 512
+    max_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
     json_object: bool = True
     json_schema: bool = False
+    # Total model context window (prompt + completion) in tokens; 0 = use the
+    # known window for ``model_id``.
+    context_window: int = 0
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDER_PRESETS:
@@ -190,6 +233,17 @@ class ModelConfig:
             raise ModelConfigError("max_tokens must be > 0")
         if not 0.0 <= self.temperature <= 2.0:
             raise ModelConfigError("temperature must be between 0 and 2")
+        if self.context_window < 0:
+            raise ModelConfigError("RESEARCHOS_MODEL_CONTEXT_WINDOW must be >= 0")
+        if self.context_window and self.context_window <= self.max_tokens:
+            raise ModelConfigError(
+                "RESEARCHOS_MODEL_CONTEXT_WINDOW must be larger than "
+                "RESEARCHOS_MODEL_MAX_TOKENS"
+            )
+
+    @property
+    def resolved_context_window(self) -> int:
+        return self.context_window or known_context_window(self.provider, self.model_id)
 
 
 def _read_env(env: Optional[Mapping[str, str]]) -> Mapping[str, str]:
@@ -261,6 +315,12 @@ def load_model_config(env: Optional[Mapping[str, str]] = None) -> ModelConfig:
         Provider model id; defaults to the preset.
     ``RESEARCHOS_MODEL_TIMEOUT_S``
         Per-request timeout in seconds; default ``20``.
+    ``RESEARCHOS_MODEL_MAX_TOKENS``
+        Maximum completion length in tokens; default ``2048``.
+    ``RESEARCHOS_MODEL_CONTEXT_WINDOW``
+        Total context window the provider serves (prompt + completion), in
+        tokens. Defaults to the known window of the model id; set it when the
+        provider serves a different size (for example Ollama's ``num_ctx``).
     ``RESEARCHOS_MAX_RETRIES``
         Retries after the first attempt; default ``2``.
     ``RESEARCHOS_MODEL_BASE_URL`` / ``RESEARCHOS_MODEL_API_KEY``
@@ -307,6 +367,16 @@ def load_model_config(env: Optional[Mapping[str, str]] = None) -> ModelConfig:
             values.get("RESEARCHOS_MAX_RETRIES"),
             2,
             "RESEARCHOS_MAX_RETRIES",
+        ),
+        max_tokens=_parse_int(
+            values.get("RESEARCHOS_MODEL_MAX_TOKENS"),
+            DEFAULT_MAX_OUTPUT_TOKENS,
+            "RESEARCHOS_MODEL_MAX_TOKENS",
+        ),
+        context_window=_parse_int(
+            values.get("RESEARCHOS_MODEL_CONTEXT_WINDOW"),
+            0,
+            "RESEARCHOS_MODEL_CONTEXT_WINDOW",
         ),
         json_object=preset.json_object,
         json_schema=preset.json_schema,
@@ -711,6 +781,117 @@ class ModelGateway:
             "model call failed without an attempt",
             attempts=attempts,
             last_error=last_error,
+        )
+
+    @property
+    def context_window(self) -> int:
+        """Total tokens (prompt + completion) the configured model accepts."""
+
+        return self.config.resolved_context_window
+
+    def stream(
+        self,
+        prompt: str,
+        *,
+        system: str = "",
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+    ) -> Iterator[Tuple[str, str]]:
+        """Yield ``(kind, text)`` chunks as the model generates them.
+
+        ``kind`` is ``"content"`` for answer text or ``"reasoning"`` for the
+        reasoning summary some providers (for example gpt-oss on Groq) stream
+        alongside the answer. Transient failures are retried only before the
+        first chunk arrives; a failure mid-stream raises
+        :class:`ModelCallError` so the caller can keep or discard the partial
+        text explicitly.
+        """
+
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("prompt must be a non-empty string")
+        if self._unavailable_reason:
+            raise ModelCallError(
+                "model gateway disabled after an authentication failure: "
+                f"{self._unavailable_reason}"
+            )
+        client = self._get_client()
+        token_limit = self.config.max_tokens if max_tokens is None else max_tokens
+        if token_limit <= 0:
+            raise ValueError("max_tokens must be > 0")
+        temp = self.config.temperature if temperature is None else temperature
+
+        messages = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        kwargs: Dict[str, Any] = {
+            "model": self.config.model_id,
+            "messages": messages,
+            "temperature": temp,
+            "max_tokens": token_limit,
+            "stream": True,
+        }
+
+        started = self._clock()
+        response: Any = None
+        for attempt in range(self.config.max_retries + 1):
+            try:
+                response = client.chat.completions.create(**kwargs)
+                break
+            except Exception as exc:
+                if attempt >= self.config.max_retries or not _is_retryable(exc):
+                    self._record_failure((self._clock() - started) * 1000.0)
+                    if _is_auth_error(exc):
+                        self._unavailable_reason = str(exc).strip() or type(exc).__name__
+                    raise ModelCallError(
+                        f"model stream failed after {attempt + 1} attempt(s): {exc}",
+                        attempts=attempt + 1,
+                        last_error=exc,
+                    ) from exc
+                self._record_retry()
+                self._sleep(_retry_delay(exc, attempt))
+
+        content_parts: list = []
+        usage: Optional[Tuple[Optional[int], Optional[int], Optional[int]]] = None
+        try:
+            for chunk in response:
+                usage = _response_usage(chunk) or usage
+                choices = _get_attr_or_key(chunk, "choices") or []
+                if not choices:
+                    continue
+                delta = _get_attr_or_key(choices[0], "delta")
+                reasoning = _get_attr_or_key(delta, "reasoning") or _get_attr_or_key(
+                    delta, "reasoning_content"
+                )
+                if isinstance(reasoning, str) and reasoning:
+                    yield "reasoning", reasoning
+                text = _get_attr_or_key(delta, "content")
+                if isinstance(text, str) and text:
+                    content_parts.append(text)
+                    yield "content", text
+        except Exception as exc:
+            self._record_failure((self._clock() - started) * 1000.0)
+            raise ModelCallError(
+                f"model stream interrupted: {exc}", attempts=1, last_error=exc
+            ) from exc
+
+        content = "".join(content_parts)
+        if not content.strip():
+            self._record_failure((self._clock() - started) * 1000.0)
+            raise ModelCallError("provider streamed an empty completion", attempts=1)
+
+        prompt_text = "\n".join(message["content"] for message in messages)
+        raw_prompt, raw_completion, raw_total = usage or (None, None, None)
+        prompt_tokens = int(raw_prompt) if raw_prompt is not None else estimate_tokens(prompt_text)
+        completion_tokens = (
+            int(raw_completion) if raw_completion is not None else estimate_tokens(content)
+        )
+        self._record_success(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=int(raw_total) if raw_total is not None else prompt_tokens + completion_tokens,
+            estimated=raw_prompt is None or raw_completion is None,
+            latency_ms=(self._clock() - started) * 1000.0,
         )
 
     def __call__(self, prompt: str, system: str = "") -> str:

@@ -36,6 +36,7 @@ interface Palette {
   nodes: Record<string, string>;
   edge: string;
   edgeActive: string;
+  contradicts: string;
   selected: string;
   label: string;
   bg: string;
@@ -51,11 +52,19 @@ function readPalette(): Palette {
     nodes,
     edge: token("edge"),
     edgeActive: token("edge-active"),
+    contradicts: style.getPropertyValue("--danger").trim() || token("edge-active"),
     selected: token("selected"),
     label: token("label"),
     bg: token("bg"),
     font: style.getPropertyValue("--font-sans").trim(),
   };
+}
+
+/** Human-readable label: a paper's title, else the summary or text. */
+function nodeLabel(node: GraphNode, length = 60): string {
+  const raw = node.metadata?.title;
+  const title = typeof raw === "string" ? raw : "";
+  return (title || node.summary || node.content || node.node_type).replace(/\s+/g, " ").slice(0, length);
 }
 
 function typeToken(type: string): string {
@@ -238,6 +247,11 @@ export function GraphPanel() {
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [palette, setPalette] = useState<Palette>(readPalette);
+  const [scope, setScope] = useState<"answer" | "all">("answer");
+  const positionsRef = useRef(positions);
+  positionsRef.current = positions;
+  const focusIds = useMemo(() => new Set(state.focusNodes), [state.focusNodes]);
+  const answerScope = scope === "answer" && focusIds.size > 0;
   const selectedNodeId = state.selection?.id ?? null;
   const select = (id: string | null) =>
     dispatch({ type: "SET_SELECTION", payload: id ? { kind: "node", id } : null });
@@ -369,13 +383,46 @@ export function GraphPanel() {
     return () => observer.disconnect();
   }, []);
 
+  // The evidence behind the latest answer plus its direct neighbours.
+  const answerNeighborhood = useMemo(() => {
+    const ids = new Set(focusIds);
+    for (const edge of graph.edges) {
+      if (focusIds.has(edge.source_id)) ids.add(edge.target_id);
+      if (focusIds.has(edge.target_id)) ids.add(edge.source_id);
+    }
+    return ids;
+  }, [focusIds, graph.edges]);
+
   const visibleNodeIds = useMemo(() => {
     const ids = new Set<string>();
     for (const node of graph.nodes) {
+      if (answerScope && !answerNeighborhood.has(node.id)) continue;
       if (typeFilter === "all" || node.node_type === typeFilter) ids.add(node.id);
     }
     return ids;
-  }, [graph.nodes, typeFilter]);
+  }, [answerNeighborhood, answerScope, graph.nodes, typeFilter]);
+
+  // A new answer brings the graph back to its evidence.
+  useEffect(() => {
+    if (state.focusNodes.length) setScope("answer");
+  }, [state.focusNodes]);
+
+  useEffect(() => {
+    const all = positionsRef.current;
+    if (!all.size) return;
+    if (!answerScope) {
+      fitGraph(all);
+      return;
+    }
+    const subset = new Map<string, Point>();
+    for (const id of answerNeighborhood) {
+      const point = all.get(id);
+      if (point) subset.set(id, point);
+    }
+    if (subset.size) fitGraph(subset);
+    // Refit only when the scope or the answer changes, not on every layout tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answerScope, answerNeighborhood.size, state.focusNodes, fitGraph]);
 
   const degrees = useMemo(() => {
     const result = new Map<string, number>();
@@ -429,19 +476,24 @@ export function GraphPanel() {
       const target = positions.get(edge.target_id);
       if (!source || !target) continue;
       const highlighted = selectedNodeId === edge.source_id || selectedNodeId === edge.target_id;
-      context.strokeStyle = highlighted ? palette.edgeActive : palette.edge;
-      context.lineWidth = highlighted ? 1.6 / viewport.zoom : 0.75 / viewport.zoom;
+      const relation = (edge.relation_type || "").toLowerCase();
+      const contradicts = relation.includes("contradict");
+      context.strokeStyle = contradicts ? palette.contradicts : highlighted ? palette.edgeActive : palette.edge;
+      context.lineWidth = (highlighted || contradicts ? 1.6 : 0.75) / viewport.zoom;
+      context.setLineDash(relation.includes("supersed") ? [4 / viewport.zoom, 3 / viewport.zoom] : []);
       context.beginPath();
       context.moveTo(source.x, source.y);
       context.lineTo(target.x, target.y);
       context.stroke();
     }
+    context.setLineDash([]);
 
     for (const node of graph.nodes) {
       if (!visibleNodeIds.has(node.id)) continue;
       const point = positions.get(node.id);
       if (!point) continue;
-      const radius = Math.min(8, 3.2 + Math.sqrt(degrees.get(node.id) ?? 0) * 0.65);
+      const evidence = focusIds.has(node.id);
+      const radius = Math.min(8, 3.2 + Math.sqrt(degrees.get(node.id) ?? 0) * 0.65) + (evidence ? 2 : 0);
       const selected = node.id === selectedNodeId;
       const hovered = node.id === hoveredNodeId;
       context.beginPath();
@@ -450,20 +502,22 @@ export function GraphPanel() {
       context.globalAlpha = selectedNodeId && !neighbors.has(node.id) ? 0.36 : 0.95;
       context.fill();
       context.globalAlpha = 1;
-      if (selected || hovered) {
+      if (selected || hovered || evidence) {
         context.strokeStyle = palette.selected;
-        context.lineWidth = 1.8 / viewport.zoom;
+        context.lineWidth = (evidence && !selected && !hovered ? 1.2 : 1.8) / viewport.zoom;
         context.stroke();
-        const label = (node.summary || node.content || node.node_type).replace(/\s+/g, " ").slice(0, 54);
+      }
+      // Label hovered/selected nodes, and the answer's evidence when focused on it.
+      if (selected || hovered || (answerScope && evidence)) {
         context.font = `${12 / viewport.zoom}px ${palette.font}`;
         context.fillStyle = palette.label;
         context.textAlign = "left";
-        context.fillText(label, point.x + radius / viewport.zoom + 7 / viewport.zoom, point.y + 4 / viewport.zoom);
+        context.fillText(nodeLabel(node, 54), point.x + radius / viewport.zoom + 7 / viewport.zoom, point.y + 4 / viewport.zoom);
       }
     }
 
     context.restore();
-  }, [degrees, graph.edges, graph.nodes, hoveredNodeId, neighbors, palette, positions, selectedNodeId, size.height, size.width, viewport, visibleNodeIds]);
+  }, [answerScope, degrees, focusIds, graph.edges, graph.nodes, hoveredNodeId, neighbors, palette, positions, selectedNodeId, size.height, size.width, viewport, visibleNodeIds]);
 
   useEffect(() => {
     draw();
@@ -571,6 +625,7 @@ export function GraphPanel() {
       }));
     }
     select(node.id);
+    if (!answerNeighborhood.has(node.id)) setScope("all");
     setTypeFilter("all");
     setSearch("");
   };
@@ -584,11 +639,19 @@ export function GraphPanel() {
         <div className="graph-heading">
           <div className="graph-title">Knowledge graph</div>
           <div className="graph-subtitle">
-            {graph.nodes.length.toLocaleString()} nodes · {graph.edges.length.toLocaleString()} connections
+            {answerScope
+              ? <>Evidence behind the last answer: {focusIds.size} cited · {visibleNodeIds.size.toLocaleString()} shown</>
+              : <>{graph.nodes.length.toLocaleString()} nodes · {graph.edges.length.toLocaleString()} connections</>}
             {lastUpdated && <span> · Updated {new Date(lastUpdated).toLocaleTimeString()}</span>}
           </div>
         </div>
         <div className="graph-controls">
+          {focusIds.size > 0 && (
+            <div className="graph-scope" role="group" aria-label="Graph scope">
+              <button aria-pressed={scope === "answer"} onClick={() => setScope("answer")}>Last answer</button>
+              <button aria-pressed={scope === "all"} onClick={() => setScope("all")}>Whole project</button>
+            </div>
+          )}
           <label className="graph-search">
             <span className="sr-only">Search graph nodes</span>
             <Search aria-hidden />
@@ -618,7 +681,7 @@ export function GraphPanel() {
               <button key={node.id} role="option" aria-selected={node.id === selectedNodeId} onClick={() => focusNode(node)}>
                 <span className="graph-result-dot" style={{ backgroundColor: `var(--graph-${nodeToken(node)})` }} />
                 <span className="graph-result-copy">
-                  <strong>{node.summary || node.content.slice(0, 72) || node.node_type}</strong>
+                  <strong>{nodeLabel(node, 72)}</strong>
                   <small>{node.node_type} · {node.id.slice(0, 14)}</small>
                 </span>
               </button>
@@ -678,7 +741,7 @@ export function GraphPanel() {
         <div className="graph-selection">
           <span className="graph-selection-dot" style={{ backgroundColor: `var(--graph-${nodeToken(activeSelection)})` }} />
           <span className="graph-selection-text">
-            <strong>{activeSelection.summary || activeSelection.content.slice(0, 100) || activeSelection.node_type}</strong>
+            <strong>{nodeLabel(activeSelection, 100)}</strong>
             <small>{activeSelection.node_type} · {activeSelection.status}</small>
           </span>
           <button onClick={() => select(null)} aria-label="Clear selected graph node"><X size={14} aria-hidden /></button>

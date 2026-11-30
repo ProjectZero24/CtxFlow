@@ -269,7 +269,13 @@ requires a separate decision and migration plan.
 
 ### 6.1 Research question to grounded response
 
-The existing common workflow is:
+Every chat turn is first routed (`researchos.orchestration.turn_router`):
+conversation follow-ups skip retrieval and reuse the evidence earlier turns
+used; clarifying and project-coordination turns are answered without the
+workflow; broad questions run deep research with parallel analyst subagents.
+The prompt is sized from the model's context window and packed by relevance
+(see the README section "How a chat turn works"). The common research workflow
+is:
 
 ```text
 plan -> retrieve -> read -> memory -> pack -> synthesize -> verify -> persist

@@ -68,7 +68,8 @@ from researchos.coordinator import CoordinatorManager
 from researchos.workstation import Workstation
 from researchos.activity import ActivityLog
 from researchos.orchestration.research_tasks import ResearchLimits
-from researchos.orchestration.workflow import build_orchestrator
+from researchos.orchestration.turn_router import RouteDecision, decide_route
+from researchos.orchestration.workflow import synthesis_capable, build_orchestrator
 from researchos.graph_backend import PostgresGraphBackend, graph_backend_choice
 from researchos.persistence import ResearchWorkspace, new_run_id, sanitize_project_id
 from researchos.pipeline import make_router, redact_secrets
@@ -89,6 +90,9 @@ from ctxflow.memory.paging import PagedMemoryGraph
 from ctxflow.memory.store import StorageTier, storage_tier
 
 logger = logging.getLogger(__name__)
+
+# Workflow events forwarded under their own SSE event name (others use the stage).
+_LIVE_EVENTS = frozenset({"task", "agent", "delta", "thinking", "answer_reset"})
 
 # Bundled static workspace UI (works from a source checkout and a wheel).
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -138,14 +142,24 @@ def create_app(
         project_id: str,
         query: str,
         session_id: str,
-        token_budget: int,
+        token_budget: Optional[int],
         memory_loop: Optional[asyncio.AbstractEventLoop],
+        *,
+        history: Optional[List[Dict[str, Any]]] = None,
+        decision: Optional[RouteDecision] = None,
     ) -> Tuple[str, Any, Callable[..., Dict[str, Any]]]:
-        """Persist a running record and return (run_id, workflow, execute(on_event, cancel_event))."""
+        """Persist a running record and return (run_id, workflow, execute(on_event, cancel_event)).
+
+        ``token_budget`` caps the prompt; ``None`` uses the model's context
+        window. ``decision`` is the per-turn route (default: research).
+        """
         ws: ResearchWorkspace = state["workspace"]
         run_id = new_run_id()
         started_at = time.time()
-        conversation_history = ws.conversation_history(project_id, session_id)
+        conversation_history = (
+            history if history is not None else ws.conversation_history(project_id, session_id)
+        )
+        route_payload = decision.to_dict() if decision is not None else None
         previous_context_ids: List[str] = []
         try:
             last_runs = ws.list_runs(project_id=project_id, limit=1, session_id=session_id)
@@ -202,10 +216,13 @@ def create_app(
                     project_id=project_id,
                     session_id=session_id,
                     conversation_history=conversation_history,
-                    token_budget=max(1, int(token_budget)),
+                    token_budget=max(1, int(token_budget)) if token_budget else None,
                     on_event=on_event,
                     cancel_event=cancel_event,
                     previous_context_ids=previous_context_ids,
+                    route=decision.route if decision is not None else "research",
+                    retrieval_query=decision.retrieval_query if decision is not None else "",
+                    route_decision=route_payload,
                 )
             except Exception as exc:
                 logger.exception("Research workflow raised outside its failure handler")
@@ -255,7 +272,7 @@ def create_app(
         return run_id, workflow, execute
 
     def _research_run_skill(
-        project_id: str, query: str, token_budget: int = 2048, cancel_token: str = ""
+        project_id: str, query: str, token_budget: Optional[int] = None, cancel_token: str = ""
     ) -> Dict[str, Any]:
         project = sanitize_project_id(project_id)
         _run_id, _workflow, execute = _prepare_research_run(
@@ -774,7 +791,7 @@ def create_app(
     async def stream_query(
         query: str,
         request: Request,
-        token_budget: int = 2048,
+        token_budget: Optional[int] = Query(None, ge=1),
         project_id: str = "default",
         session_id: str = Query(
             "default",
@@ -783,13 +800,21 @@ def create_app(
             pattern=r"^[A-Za-z0-9._-]+$",
         ),
     ):
-        """SSE streaming endpoint — 8-stage research execution.
+        """SSE streaming endpoint for one chat turn.
 
-        Runs on the LangGraph orchestrator by default (unless
+        The turn is routed first (see ``researchos.orchestration.turn_router``):
+        clarifying questions and project-coordination turns are answered
+        directly; conversation, research and deep-research turns run the
+        workflow on the LangGraph orchestrator by default (unless
         ``RESEARCHOS_ORCHESTRATOR=sequential`` or LangGraph is unavailable).
-        Each event carries: event=stage_name, data=JSON with
-        {run_id, stage, status, message, ts, data}.
-        The final event is event=done with the full run record.
+
+        Events: ``start``; ``route`` (the routing decision); one event per
+        workflow stage (data: {run_id, stage, status, message, ts, data});
+        ``task`` (research subtask progress); ``agent`` (subagent progress);
+        ``answer_reset``/``delta`` (streamed answer text) and ``thinking``
+        (streamed reasoning summary, when the provider sends one); and finally
+        ``done`` with the full run record. ``token_budget`` optionally caps the
+        prompt; by default the model's context window sizes it.
         """
         ws: Optional[ResearchWorkspace] = state.get("workspace")
         if not ws:
@@ -799,12 +824,26 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(400, detail=str(exc)) from exc
 
+        history = await asyncio.to_thread(ws.conversation_history, project_id, session_id)
+        gateway = state.get("model_gateway")
+        decision = await asyncio.to_thread(
+            decide_route,
+            query,
+            history,
+            llm=gateway if synthesis_capable(gateway) else None,
+        )
+        if decision.route in ("clarify", "coordinate"):
+            return EventSourceResponse(
+                _direct_turn(project_id, session_id, query, decision)
+            )
+
         # Thread-safe event queue: workflow runs in a thread; SSE reads here
         event_queue: asyncio.Queue = asyncio.Queue()
         loop = asyncio.get_running_loop()
         try:
             run_id, workflow, execute = _prepare_research_run(
-                project_id, query, session_id, token_budget, loop
+                project_id, query, session_id, token_budget, loop,
+                history=history, decision=decision,
             )
         except RuntimeError as exc:
             raise HTTPException(500, detail=str(exc)) from exc
@@ -834,7 +873,8 @@ def create_app(
                     "project_id": project_id,
                     "session_id": session_id,
                     "engine": getattr(workflow, "engine", "sequential"),
-                    "message": "Workflow started",
+                    "route": decision.to_dict(),
+                    "message": decision.label,
                 }),
             }
 
@@ -854,8 +894,9 @@ def create_app(
                         break
 
                     last_seq = max(last_seq, int(ev.get("seq") or 0))
+                    kind = ev.get("event")
                     yield {
-                        "event": "task" if ev.get("event") == "task" else ev.get("stage", "stage"),
+                        "event": kind if kind in _LIVE_EVENTS else ev.get("stage", "stage"),
                         "data": json.dumps(redact_secrets(ev)),
                     }
             finally:
@@ -896,10 +937,125 @@ def create_app(
                     "memory_context_ids": result.get("memory_context_ids", []),
                     "memory_context": result.get("memory_context", []),
                     "model_status": result.get("model_status", "skipped"),
+                    "route": result.get("route", decision.route),
+                    "route_decision": result.get("route_decision") or decision.to_dict(),
+                    "context_budget": result.get("context_budget", {}),
+                    "subagent_findings": result.get("subagent_findings", []),
+                    "thinking": result.get("thinking", ""),
                 })),
             }
 
         return EventSourceResponse(event_generator())
+
+    def _coordinator_answer(project_id: str, decision: RouteDecision) -> str:
+        """Plain-language answer for a project-coordination turn."""
+        manager: Optional[CoordinatorManager] = state.get("coordinator")
+        if manager is None:
+            return "The project coordinator is not available in this deployment."
+        if decision.action == "start":
+            try:
+                session = manager.start(project_id)
+            except Exception as exc:  # noqa: BLE001 - explained to the user
+                return f"I could not start an autonomous session: {exc}"
+            budgets = session.get("budgets") or {}
+            return (
+                f"Started an autonomous coordinator session (`{session.get('session_id')}`). "
+                f"It will take up to {budgets.get('max_steps', '?')} steps within "
+                f"{budgets.get('max_minutes', '?')} minutes and stops when the objective is "
+                "served, a step needs your decision, or a budget runs out. Follow it in the "
+                "**Coordinator** view."
+            )
+        try:
+            preview = manager.preview(project_id)
+        except Exception as exc:  # noqa: BLE001 - explained to the user
+            return f"I could not assess the project state: {exc}"
+        nxt = preview.get("next") or {}
+        snapshot = preview.get("snapshot") or {}
+        counts = snapshot.get("counts") or {}
+        lines = [
+            f"**Recommended next step:** {nxt.get('action', 'none')}",
+            "",
+            str(nxt.get("rationale") or ""),
+            "",
+            "**Where the project stands:** "
+            + ", ".join(f"{counts.get(key, 0)} {key}" for key in ("sources", "claims", "datasets", "analyses", "artifacts")),
+        ]
+        others = [c for c in preview.get("candidates") or [] if c.get("key") != nxt.get("key")][:4]
+        if others:
+            lines += ["", "**Other options:**"] + [f"- {c.get('action')}: {c.get('rationale')}" for c in others]
+        if nxt.get("kind") == "human":
+            lines += ["", "This step needs your input before anything can run automatically."]
+        else:
+            lines += [
+                "",
+                "Say **“run the coordinator”** and I'll carry out these steps within budgets, "
+                "or ask me a research question to work on something specific.",
+            ]
+        return "\n".join(lines).strip()
+
+    async def _direct_turn(
+        project_id: str, session_id: str, query: str, decision: RouteDecision
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        """Answer a clarify/coordinate turn without running the research workflow."""
+        ws: ResearchWorkspace = state["workspace"]
+        run_id = new_run_id()
+        started_at = time.time()
+        yield {
+            "event": "start",
+            "data": json.dumps({
+                "run_id": run_id,
+                "seq": 0,
+                "query": query,
+                "project_id": project_id,
+                "session_id": session_id,
+                "engine": "direct",
+                "route": decision.to_dict(),
+                "message": decision.label,
+            }),
+        }
+        if decision.route == "coordinate":
+            answer = await asyncio.to_thread(_coordinator_answer, project_id, decision)
+        else:
+            answer = decision.message or "Could you say a little more about what you need?"
+        yield {
+            "event": "delta",
+            "data": json.dumps({
+                "event": "delta",
+                "run_id": run_id,
+                "seq": 1,
+                "project_id": project_id,
+                "stage": "synthesize",
+                "status": "streaming",
+                "text": answer,
+            }),
+        }
+        record = {
+            "run_id": run_id,
+            "project_id": project_id,
+            "session_id": session_id,
+            "query": query,
+            "status": "completed",
+            "success": True,
+            "engine": "direct",
+            "route": decision.route,
+            "route_decision": decision.to_dict(),
+            "answer": answer,
+            "verdict": "CONVERSATIONAL",
+            "cited_nodes": [],
+            "alerts": [],
+            "model_status": "skipped",
+            "started_at": started_at,
+            "ended_at": time.time(),
+            "events": [],
+        }
+        try:
+            await asyncio.to_thread(ws.save_run, record)
+        except Exception:  # noqa: BLE001 - the answer is still useful
+            logger.exception("Failed to persist a direct chat turn")
+        yield {
+            "event": "done",
+            "data": json.dumps({**{k: v for k, v in record.items() if k != "events"}, "seq": 2}),
+        }
 
     # Workspace UI: mounted last so /api, /docs and /openapi.json win.
     if WEB_DIR.is_dir():

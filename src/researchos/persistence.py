@@ -318,9 +318,13 @@ class ResearchWorkspace:
         project_id: str,
         session_id: str,
         *,
-        limit: int = 8,
-    ) -> List[Dict[str, str]]:
-        """Return prior completed user/assistant turns in chronological order."""
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """Return prior completed turns in chronological order.
+
+        Each turn keeps the evidence it used (``cited_nodes`` and
+        ``packed_node_ids``) and its ``route`` so follow-ups can build on it.
+        """
         records = self.list_runs(
             project_id=project_id,
             limit=limit,
@@ -330,6 +334,9 @@ class ResearchWorkspace:
             {
                 "query": str(record.get("query") or ""),
                 "answer": str(record.get("answer") or ""),
+                "cited_nodes": list(record.get("cited_nodes") or []),
+                "packed_node_ids": list(record.get("packed_node_ids") or []),
+                "route": str(record.get("route") or ""),
             }
             for record in reversed(records)
             if record.get("query") and record.get("answer")

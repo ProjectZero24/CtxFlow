@@ -230,9 +230,44 @@ export interface RunRecord {
   errors: string[];
   degraded: boolean;
   model_status?: string;
+  route?: string;
+  route_decision?: RouteInfo;
+  thinking?: string;
+  structured?: { follow_ups?: string[] } & Record<string, unknown>;
+  subagent_findings?: SubagentFinding[];
   started_at: number;
   ended_at?: number;
   events?: WorkflowEvent[];
+}
+
+export interface RouteInfo {
+  route: string;
+  label?: string;
+  reason?: string;
+  selector?: string;
+  confidence?: number | null;
+  fallback_reason?: string | null;
+}
+
+export interface ActivityItem {
+  stage: string;
+  status: string;
+  message: string;
+  ts: number;
+}
+
+export interface AgentProgress {
+  task_id: string;
+  status: string;
+  message: string;
+}
+
+export interface SubagentFinding {
+  task_id: string;
+  query: string;
+  status: string;
+  findings: { statement: string; node_ids: string[] }[];
+  gaps: string[];
 }
 
 export interface Alert {
@@ -248,6 +283,9 @@ export interface ContextUsage {
   nodes_dropped?: number;
   tokens_used?: number;
   token_budget?: number;
+  context_window?: number;
+  allocation?: Record<string, number>;
+  tiers?: Record<string, number>;
   selected_node_ids?: string[];
 }
 
@@ -262,6 +300,8 @@ export interface WorkflowEvent {
   kind?: string;
   task_id?: string;
   provider?: string;
+  agent?: string;
+  text?: string;
   run_id: string;
   stage: string;
   status: string;
@@ -441,6 +481,13 @@ export interface ChatMessage {
   context_usage?: ContextUsage;
   sources?: SourceInfo[];
   citations?: Citation[];
+  route?: RouteInfo;
+  thinking?: string;
+  activity?: ActivityItem[];
+  agents?: AgentProgress[];
+  follow_ups?: string[];
+  streaming?: boolean;
+  stopped?: boolean;
   timestamp: number;
 }
 

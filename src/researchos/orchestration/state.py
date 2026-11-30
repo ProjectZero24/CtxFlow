@@ -31,7 +31,7 @@ class ResearchState(TypedDict, total=False):
     project_id: str
     session_id: str
     query: str
-    conversation_history: List[Dict[str, str]]
+    conversation_history: List[Dict[str, Any]]
     intent: str
     plan: List[str]
     token_budget: int
@@ -81,6 +81,17 @@ class ResearchState(TypedDict, total=False):
     memory_selector: str
     # -- System 2 outcome: disabled | skipped | ok | error | invalid_output --
     model_status: str
+    # -- per-turn coordination and context-window budgeting ---------------
+    route: str
+    route_decision: Dict[str, Any]
+    retrieval_query: str
+    context_profile: Dict[str, Any]
+    context_budget: Dict[str, Any]
+    working_set: List[str]
+    packed_evidence: List[Dict[str, Any]]
+    subagent_findings: List[Dict[str, Any]]
+    skip_retrieval: bool
+    thinking: str
 
 
 def now_ts() -> float:

@@ -1,6 +1,18 @@
 const SESSION_KEY_PREFIX = "researchos:conversation:";
 const fallbackSessions = new Map<string, string>();
 
+/** Start a fresh conversation for this project (new server-side session). */
+export function newConversationSessionId(projectId: string): string {
+  const sessionId = crypto.randomUUID();
+  fallbackSessions.set(projectId, sessionId);
+  try {
+    window.localStorage.setItem(`${SESSION_KEY_PREFIX}${projectId}`, sessionId);
+  } catch (error) {
+    console.warn("Could not persist the conversation session ID in local storage.", error);
+  }
+  return sessionId;
+}
+
 export function getConversationSessionId(projectId: string): string {
   const cached = fallbackSessions.get(projectId);
   if (cached) return cached;

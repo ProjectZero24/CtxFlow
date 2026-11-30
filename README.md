@@ -383,6 +383,7 @@ export RESEARCHOS_MODEL_ENABLED=1
 export RESEARCHOS_MODEL_PROVIDER=groq       # groq | ollama | nvidia | openrouter | hf
 export RESEARCHOS_MODEL_ID=openai/gpt-oss-20b
 export RESEARCHOS_MODEL_TIMEOUT_S=20
+export RESEARCHOS_MODEL_MAX_TOKENS=2048
 export RESEARCHOS_MAX_RETRIES=2
 export RESEARCHOS_LLM_CLAIM_EXTRACTION=1
 export GROQ_API_KEY=...
@@ -390,11 +391,59 @@ researchos-api
 ```
 
 `RESEARCHOS_MODEL_ID` defaults to the provider preset (`qwen3:8b` for Ollama,
-`meta/llama-3.3-70b-instruct` for NVIDIA, and so on). `RESEARCHOS_MODEL_BASE_URL`
+`meta/llama-3.3-70b-instruct` for NVIDIA, and so on). `RESEARCHOS_MODEL_MAX_TOKENS`
+sets the maximum completion length (default `2048`). `RESEARCHOS_MODEL_BASE_URL`
 and `RESEARCHOS_MODEL_API_KEY` are optional escape hatches for self-hosted or
 proxied OpenAI-compatible endpoints. Only `src/researchos/gateway/model.py`
 imports a provider SDK; agents and skills receive a plain
 `(prompt, system="") -> str` callable.
+
+### How a chat turn works
+
+Each chat message is routed before any work starts
+(`researchos.orchestration.turn_router`):
+
+| Route | When | What runs |
+| --- | --- | --- |
+| `conversation` | Follow-ups about the conversation ("explain point 2", "make that a table", "why?") | No retrieval or search; answers from the conversation plus the evidence earlier turns already used |
+| `research` | Substantive questions | Project evidence (plus the session's working set); external search only when project memory has a gap or new literature is requested |
+| `deep_research` | Broad or multi-part questions ("literature review of …") | A lead plans 2–4 subtasks, parallel analyst subagents work them, the lead synthesizes their findings |
+| `clarify` | Uninterpretable turns ("explain that" with no conversation) | Asks a question instead of guessing |
+| `coordinate` | "What should we do next?", "run the coordinator" | Previews or starts the project coordinator |
+
+`conversation` and `deep_research` need a synthesis model; without one they
+fall back to `research`. Rules route by default, with no model call before the
+first token. `RESEARCHOS_TURN_ROUTER=model` (or `laya`) lets a model (or Laya)
+choose among the allowed routes, falling back to the rule decision on timeout
+(`RESEARCHOS_TURN_ROUTER_TIMEOUT`, default 8 s), error, invalid route or
+confidence below 0.5.
+
+**Context-window budgeting.** The prompt is sized from the model's real
+context window: the window minus the reply reserve
+(`RESEARCHOS_MODEL_MAX_TOKENS`), prompt scaffolding and a 3% margin. The window
+comes from `RESEARCHOS_MODEL_CONTEXT_WINDOW` when set, otherwise from the known
+window of the model ID (for example 131k for gpt-oss and Llama 3.3, 1M for
+Gemini). Ollama defaults to 8k because it serves its configured `num_ctx`.
+Without a model, `RESEARCHOS_CONTEXT_WINDOW` sizes the evidence path.
+`RESEARCHOS_CONTEXT_MAX_INPUT_TOKENS` optionally caps the prompt for cost or
+latency. The budget is split by route between conversation, project memory,
+evidence and subagent findings, and any share a section cannot use flows to the
+others.
+
+**Evidence packing** (`researchos.orchestration.packing`) scores candidates by
+retrieval score, relevance to the question and continuity (evidence this
+conversation or a subagent already used), drops near-duplicates, picks with
+maximal marginal relevance, and fits each item at the richest tier the budget
+allows: full text, the most relevant passages, or a one-line summary. Sources
+are grouped, the strongest material is placed at the start and end of the
+prompt, and the run records what was included, condensed or dropped and why.
+
+**Streaming.** When the gateway can stream, the answer streams as Markdown with
+inline `[Node:id]` citations (SSE `delta` events), plus the provider's reasoning
+summary when it sends one (`thinking` events). Citations to evidence that was
+not supplied are removed and reported. Set `RESEARCHOS_STREAM_ANSWERS=0` to use
+the structured JSON answer instead. A follow-up typed while an answer is
+streaming is queued, and closing the stream (Stop) cancels the run.
 
 A model outage is never fatal. A failed call degrades the answer to the
 deterministic evidence bullets and sets `"status": "degraded"` on the run

@@ -62,6 +62,9 @@ export function useInit() {
                   context_usage: run.context_usage,
                   sources: run.sources,
                   citations: run.citations,
+                  route: run.route_decision?.route ? run.route_decision : undefined,
+                  thinking: run.thinking || undefined,
+                  follow_ups: run.structured?.follow_ups ?? [],
                   timestamp: (run.ended_at ?? run.started_at) * 1000,
                 }
               : null;

@@ -1,6 +1,8 @@
 import { createContext, useContext, useReducer } from "react";
 import type { ReactNode } from "react";
 import type {
+  ActivityItem,
+  AgentProgress,
   ChatMessage,
   ProjectMeta,
   RunRecord,
@@ -32,6 +34,11 @@ interface AppState {
   activeRunId: string | null;
   elapsedMs: number;
   selection: Selection | null;
+  /** Messages typed while a turn was running, sent in order afterwards. */
+  queue: string[];
+  /** Evidence the latest answer cited; the graph focuses on it. */
+  focusNodes: string[];
+  conversationKey: number;
 }
 
 const initialState: AppState = {
@@ -47,6 +54,9 @@ const initialState: AppState = {
   activeRunId: null,
   elapsedMs: 0,
   selection: null,
+  queue: [],
+  focusNodes: [],
+  conversationKey: 0,
 };
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -60,6 +70,9 @@ type Action =
   | { type: "RESTORE_CONVERSATION"; payload: ChatMessage[] }
   | { type: "ADD_MESSAGE"; payload: ChatMessage }
   | { type: "UPDATE_MESSAGE"; id: string; patch: Partial<ChatMessage> }
+  | { type: "APPEND_TEXT"; id: string; field: "content" | "thinking"; text: string }
+  | { type: "PUSH_ACTIVITY"; id: string; item: ActivityItem }
+  | { type: "AGENT_EVENT"; id: string; agent: AgentProgress }
   | { type: "SET_BUSY"; payload: boolean }
   | { type: "SET_STAGE"; stage: string; status: string }
   | { type: "RESET_STAGES" }
@@ -69,7 +82,11 @@ type Action =
   | { type: "SET_ACTIVE_RUN"; payload: string | null }
   | { type: "SET_ELAPSED"; payload: number }
   | { type: "SET_RUNS"; payload: RunRecord[] }
-  | { type: "SET_SELECTION"; payload: Selection | null };
+  | { type: "SET_SELECTION"; payload: Selection | null }
+  | { type: "ENQUEUE"; payload: string }
+  | { type: "DEQUEUE" }
+  | { type: "SET_FOCUS_NODES"; payload: string[] }
+  | { type: "NEW_CONVERSATION" };
 
 function applyTaskEvent(tasks: TaskProgress[], ev: WorkflowEvent): TaskProgress[] {
   if (!ev.task_id) return tasks;
@@ -100,7 +117,7 @@ function reducer(state: AppState, action: Action): AppState {
     case "SET_GRAPH_STATS": return { ...state, graphStats: action.payload };
     case "SET_PROJECTS":  return { ...state, projects: action.payload };
     case "ADD_PROJECT":   return { ...state, projects: [...state.projects, action.payload] };
-    case "SET_PROJECT":  return { ...state, currentProjectId: action.payload, graphStats: null, selection: null, messages: [], runs: [], stageState: {}, tasks: [] };
+    case "SET_PROJECT":  return { ...state, currentProjectId: action.payload, graphStats: null, selection: null, messages: [], runs: [], stageState: {}, tasks: [], queue: [], focusNodes: [] };
     case "RESTORE_CONVERSATION": {
       const byId = new Map<string, ChatMessage>();
       for (const message of [...action.payload, ...state.messages]) {
@@ -121,6 +138,45 @@ function reducer(state: AppState, action: Action): AppState {
         messages: state.messages.map((m) =>
           m.id === action.id ? { ...m, ...action.patch } : m
         ),
+      };
+    case "APPEND_TEXT":
+      return {
+        ...state,
+        messages: state.messages.map((m) => {
+          if (m.id !== action.id) return m;
+          return action.field === "content"
+            ? { ...m, content: m.content + action.text }
+            : { ...m, thinking: (m.thinking ?? "") + action.text };
+        }),
+      };
+    case "PUSH_ACTIVITY":
+      return {
+        ...state,
+        messages: state.messages.map((m) =>
+          m.id === action.id ? { ...m, activity: [...(m.activity ?? []), action.item] } : m
+        ),
+      };
+    case "AGENT_EVENT":
+      return {
+        ...state,
+        messages: state.messages.map((m) => {
+          if (m.id !== action.id) return m;
+          const others = (m.agents ?? []).filter((a) => a.task_id !== action.agent.task_id);
+          return { ...m, agents: [...others, action.agent] };
+        }),
+      };
+    case "ENQUEUE":       return { ...state, queue: [...state.queue, action.payload] };
+    case "DEQUEUE":       return { ...state, queue: state.queue.slice(1) };
+    case "SET_FOCUS_NODES": return { ...state, focusNodes: action.payload };
+    case "NEW_CONVERSATION":
+      return {
+        ...state,
+        messages: [],
+        stageState: {},
+        tasks: [],
+        queue: [],
+        focusNodes: [],
+        conversationKey: state.conversationKey + 1,
       };
     case "SET_BUSY":      return { ...state, busy: action.payload };
     case "SET_STAGE":
