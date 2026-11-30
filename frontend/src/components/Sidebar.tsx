@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { BookOpen, ChevronRight } from "lucide-react";
 import { useAppState, useDispatch } from "../store/AppContext";
 import { api } from "../api";
 
@@ -22,7 +23,7 @@ export function ToastContainer() {
     return () => { const i = listeners.indexOf(fn); if (i > -1) listeners.splice(i, 1); };
   }, []);
   return (
-    <div className="toast-container">
+    <div className="toast-container" role="status" aria-live="polite">
       {toasts.map((t) => (
         <div key={t.id} className={`toast-item toast-${t.kind}`}>{t.message}</div>
       ))}
@@ -30,48 +31,23 @@ export function ToastContainer() {
   );
 }
 
-export function Sidebar() {
-  const state = useAppState();
-  const dispatch = useDispatch();
+export type MaterialKind = "paper" | "document" | "note";
 
-  return (
-    <aside className="sidebar">
-      <nav className="sidebar-tabs">
-        <button
-          className={`sidebar-tab ${state.sidebarTab === "library" ? "active" : ""}`}
-          onClick={() => dispatch({ type: "SET_SIDEBAR_TAB", payload: "library" })}
-        >
-          <svg viewBox="0 0 20 20" fill="currentColor"><path d="M9 4.804A7.968 7.968 0 005.5 4c-1.255 0-2.443.29-3.5.804v10A7.969 7.969 0 015.5 14c1.396 0 2.7.378 3.8 1.035A7.97 7.97 0 0113 14c1.39 0 2.695.373 3.8 1.015v-10A7.968 7.968 0 0013 4c-1.255 0-2.443.29-3.5.804V12a1 1 0 11-2 0V4.804z" /></svg>
-          Library
-        </button>
-        <button
-          className={`sidebar-tab ${state.sidebarTab === "history" ? "active" : ""}`}
-          onClick={() => dispatch({ type: "SET_SIDEBAR_TAB", payload: "history" })}
-        >
-          <svg viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clipRule="evenodd" /></svg>
-          History
-        </button>
-      </nav>
-
-      <div className="sidebar-body">
-        {state.sidebarTab === "library" ? <LibraryPanel /> : <HistoryPanel />}
-      </div>
-    </aside>
-  );
-}
-
-function LibraryPanel() {
+export function AddMaterial({ focus, onDone }: { focus?: MaterialKind; onDone?: () => void }) {
   const state = useAppState();
   const dispatch = useDispatch();
   const [loading, setLoading] = useState(false);
+  const refreshHealth = () => {
+    api.health().then((h) => dispatch({ type: "SET_HEALTH", payload: h })).catch(() => {});
+    onDone?.();
+  };
 
   const seedDemo = async () => {
     setLoading(true);
     try {
       const r = await api.demo.seed(state.currentProjectId);
       toast(`Demo: ${r.papers_ingested} papers, ${r.claims_ingested} claims loaded`, "good");
-      const h = await api.health();
-      dispatch({ type: "SET_HEALTH", payload: h });
+      refreshHealth();
     } catch (e: unknown) {
       toast(e instanceof Error ? e.message : "Failed", "bad");
     } finally { setLoading(false); }
@@ -79,45 +55,39 @@ function LibraryPanel() {
 
   return (
     <div className="library-panel">
-      <div className="library-section-head">
-        <span className="section-label">Quick actions</span>
-      </div>
       <div className="quick-actions">
         <button className="action-card" onClick={seedDemo} disabled={loading}>
-          <div className="action-icon bg-blue">
-            <svg viewBox="0 0 20 20" fill="currentColor"><path d="M9 4.804A7.968 7.968 0 005.5 4c-1.255 0-2.443.29-3.5.804v10A7.969 7.969 0 015.5 14c1.396 0 2.7.378 3.8 1.035A7.97 7.97 0 0113 14c1.39 0 2.695.373 3.8 1.015v-10A7.968 7.968 0 0013 4c-1.255 0-2.443.29-3.5.804V12a1 1 0 11-2 0V4.804z" /></svg>
-          </div>
+          <BookOpen aria-hidden />
           <div>
             <div className="action-title">{loading ? "Loading…" : "Load demo corpus"}</div>
-            <div className="action-sub">Pre-built research papers</div>
+            <div className="action-sub">Sample papers and claims for trying the workflow</div>
           </div>
         </button>
       </div>
 
-      <div className="library-section-head" style={{ marginTop: 16 }}>
-        <span className="section-label">Add paper</span>
-      </div>
-      <PaperForm projectId={state.currentProjectId} onSuccess={() => {
-        api.health().then((h) => dispatch({ type: "SET_HEALTH", payload: h })).catch(() => {});
-      }} />
+      <div className="library-section-head"><span className="section-label">Paper</span></div>
+      <PaperForm projectId={state.currentProjectId} defaultOpen={focus === "paper"} onSuccess={refreshHealth} />
 
-      <div className="library-section-head" style={{ marginTop: 16 }}>
-        <span className="section-label">Upload document</span>
-      </div>
-      <PdfUploadForm projectId={state.currentProjectId} onSuccess={() => {
-        api.health().then((h) => dispatch({ type: "SET_HEALTH", payload: h })).catch(() => {});
-      }} />
+      <div className="library-section-head"><span className="section-label">Document</span></div>
+      <PdfUploadForm projectId={state.currentProjectId} defaultOpen={focus === "document"} onSuccess={refreshHealth} />
 
-      <div className="library-section-head" style={{ marginTop: 16 }}>
-        <span className="section-label">Add note</span>
-      </div>
-      <NoteForm projectId={state.currentProjectId} />
+      <div className="library-section-head"><span className="section-label">Note</span></div>
+      <NoteForm projectId={state.currentProjectId} defaultOpen={focus === "note"} onSuccess={() => onDone?.()} />
     </div>
   );
 }
 
-function PaperForm({ projectId, onSuccess }: { projectId: string; onSuccess: () => void }) {
-  const [open, setOpen] = useState(false);
+function Trigger({ open, onClick, children }: { open: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button className="collapsible-trigger" type="button" onClick={onClick} aria-expanded={open}>
+      <ChevronRight aria-hidden />
+      {children}
+    </button>
+  );
+}
+
+function PaperForm({ projectId, defaultOpen, onSuccess }: { projectId: string; defaultOpen: boolean; onSuccess: () => void }) {
+  const [open, setOpen] = useState(defaultOpen);
   const [title, setTitle] = useState("");
   const [abstract, setAbstract] = useState("");
   const [authors, setAuthors] = useState("");
@@ -141,17 +111,12 @@ function PaperForm({ projectId, onSuccess }: { projectId: string; onSuccess: () 
 
   return (
     <div className="collapsible">
-      <button className="collapsible-trigger" onClick={() => setOpen(!open)}>
-        <svg viewBox="0 0 20 20" fill="currentColor" style={{ width: 14, height: 14, transform: open ? "rotate(90deg)" : "none", transition: "transform 200ms" }}>
-          <path fillRule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clipRule="evenodd" />
-        </svg>
-        Add manually
-      </button>
+      <Trigger open={open} onClick={() => setOpen(!open)}>Add manually</Trigger>
       {open && (
         <form className="ingest-form" onSubmit={submit}>
-          <input placeholder="Title *" value={title} onChange={(e) => setTitle(e.target.value)} required />
-          <input placeholder="Authors (comma separated)" value={authors} onChange={(e) => setAuthors(e.target.value)} />
-          <textarea placeholder="Abstract or key findings *" value={abstract} onChange={(e) => setAbstract(e.target.value)} rows={3} required />
+          <input placeholder="Title *" aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} required />
+          <input placeholder="Authors (comma separated)" aria-label="Authors" value={authors} onChange={(e) => setAuthors(e.target.value)} />
+          <textarea placeholder="Abstract or key findings *" aria-label="Abstract" value={abstract} onChange={(e) => setAbstract(e.target.value)} rows={3} required />
           <button type="submit" className="btn btn-primary btn-sm" disabled={loading}>{loading ? "Ingesting…" : "Ingest paper"}</button>
         </form>
       )}
@@ -159,8 +124,8 @@ function PaperForm({ projectId, onSuccess }: { projectId: string; onSuccess: () 
   );
 }
 
-function PdfUploadForm({ projectId, onSuccess }: { projectId: string; onSuccess: () => void }) {
-  const [open, setOpen] = useState(false);
+function PdfUploadForm({ projectId, defaultOpen, onSuccess }: { projectId: string; defaultOpen: boolean; onSuccess: () => void }) {
+  const [open, setOpen] = useState(defaultOpen);
   const [title, setTitle] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -190,17 +155,7 @@ function PdfUploadForm({ projectId, onSuccess }: { projectId: string; onSuccess:
 
   return (
     <div className="collapsible">
-      <button
-        className="collapsible-trigger"
-        type="button"
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
-      >
-        <svg viewBox="0 0 20 20" fill="currentColor" style={{ width: 14, height: 14, transform: open ? "rotate(90deg)" : "none", transition: "transform 200ms" }}>
-          <path fillRule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clipRule="evenodd" />
-        </svg>
-        Choose document to upload
-      </button>
+      <Trigger open={open} onClick={() => setOpen(!open)}>Choose document to upload</Trigger>
       {open && (
         <form className="ingest-form" onSubmit={submit}>
           <input type="hidden" name="project_id" value={projectId} />
@@ -229,8 +184,8 @@ function PdfUploadForm({ projectId, onSuccess }: { projectId: string; onSuccess:
   );
 }
 
-function NoteForm({ projectId }: { projectId: string }) {
-  const [open, setOpen] = useState(false);
+function NoteForm({ projectId, defaultOpen, onSuccess }: { projectId: string; defaultOpen: boolean; onSuccess: () => void }) {
+  const [open, setOpen] = useState(defaultOpen);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [loading, setLoading] = useState(false);
@@ -242,6 +197,7 @@ function NoteForm({ projectId }: { projectId: string }) {
       await api.notes.create({ project_id: projectId, title, content });
       toast("Note saved", "good");
       setTitle(""); setContent(""); setOpen(false);
+      onSuccess();
     } catch (e: unknown) {
       toast(e instanceof Error ? e.message : "Failed", "bad");
     } finally { setLoading(false); }
@@ -249,16 +205,11 @@ function NoteForm({ projectId }: { projectId: string }) {
 
   return (
     <div className="collapsible">
-      <button className="collapsible-trigger" onClick={() => setOpen(!open)}>
-        <svg viewBox="0 0 20 20" fill="currentColor" style={{ width: 14, height: 14, transform: open ? "rotate(90deg)" : "none", transition: "transform 200ms" }}>
-          <path fillRule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clipRule="evenodd" />
-        </svg>
-        Add note
-      </button>
+      <Trigger open={open} onClick={() => setOpen(!open)}>Add note</Trigger>
       {open && (
         <form className="ingest-form" onSubmit={submit}>
-          <input placeholder="Note title" value={title} onChange={(e) => setTitle(e.target.value)} />
-          <textarea placeholder="Observation, hypothesis… *" value={content} onChange={(e) => setContent(e.target.value)} rows={3} required />
+          <input placeholder="Note title" aria-label="Note title" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <textarea placeholder="Observation, hypothesis… *" aria-label="Note" value={content} onChange={(e) => setContent(e.target.value)} rows={3} required />
           <button type="submit" className="btn btn-primary btn-sm" disabled={loading}>{loading ? "Saving…" : "Save note"}</button>
         </form>
       )}
@@ -266,20 +217,12 @@ function NoteForm({ projectId }: { projectId: string }) {
   );
 }
 
-function HistoryPanel() {
+export function RunHistory({ onOpen }: { onOpen: () => void }) {
   const state = useAppState();
   const dispatch = useDispatch();
 
   if (!state.runs.length) {
-    return (
-      <div className="history-empty">
-        <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth={1.5} className="history-empty-icon">
-          <circle cx="24" cy="24" r="20" />
-          <path d="M24 14v10l6 6" strokeLinecap="round" />
-        </svg>
-        <p>No runs yet. Ask a question to start.</p>
-      </div>
-    );
+    return <p className="history-empty">No runs yet.</p>;
   }
 
   const showRun = (run: typeof state.runs[0]) => {
@@ -301,21 +244,24 @@ function HistoryPanel() {
         timestamp: run.ended_at ?? run.started_at,
       },
     });
+    onOpen();
   };
 
   return (
     <ul className="run-list">
-      {state.runs.map((run) => (
-        <li key={run.run_id} className="run-item" onClick={() => showRun(run)}>
-          <div className="run-query">{run.query}</div>
-          <div className="run-meta">
-            {run.verdict && (
-              <span className={`verdict-pill verdict-${run.verdict}`}>
-                {run.verdict.replace(/_/g, " ")}
-              </span>
-            )}
-            <span className="run-status">{run.status}</span>
-          </div>
+      {state.runs.slice(0, 12).map((run) => (
+        <li key={run.run_id}>
+          <button className="run-item" onClick={() => showRun(run)} title={run.query}>
+            <div className="run-query">{run.query}</div>
+            <div className="run-meta">
+              {run.verdict && (
+                <span className={`verdict-pill verdict-${run.verdict}`}>
+                  {run.verdict.replace(/_/g, " ").toLowerCase()}
+                </span>
+              )}
+              <span className="run-status">{run.status}</span>
+            </div>
+          </button>
         </li>
       ))}
     </ul>

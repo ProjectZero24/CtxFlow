@@ -162,6 +162,11 @@ class Workstation:
                                           refresh_inputs=refresh_inputs, formats=["latex", "pdf"])
             return {"artifact_id": artifact_id, "status": record["status"], "build": record["builds"][-1]}
 
+        def artifact_build(project_id: str, artifact_id: str, refresh_inputs: bool = False) -> Dict[str, Any]:
+            project = pid(project_id)
+            record = self.artifacts.build(project, artifact_id, graph_for(project), refresh_inputs=refresh_inputs)
+            return {"artifact_id": artifact_id, "status": record["status"], "build": record["builds"][-1]}
+
         obj = {"type": "object"}
         specs: List[Dict[str, Any]] = [
             {
@@ -235,6 +240,14 @@ class Workstation:
             {
                 "name": "latex_compile", "fn": latex_compile, "tags": ["artifact", "latex", "pdf"],
                 "description": "Rebuild an artifact's LaTeX and compile it to PDF in an isolated subprocess.",
+                "input_schema": {**obj, "properties": {
+                    "project_id": {"type": "string"}, "artifact_id": {"type": "string"},
+                    "refresh_inputs": {"type": "boolean"}},
+                    "required": ["project_id", "artifact_id"]},
+            },
+            {
+                "name": "artifact_build", "fn": artifact_build, "tags": ["artifact", "report"],
+                "description": "Rebuild an artifact in its own formats, optionally refreshing its inputs first.",
                 "input_schema": {**obj, "properties": {
                     "project_id": {"type": "string"}, "artifact_id": {"type": "string"},
                     "refresh_inputs": {"type": "boolean"}},

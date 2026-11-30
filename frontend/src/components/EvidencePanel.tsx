@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
-import { useAppState } from "../store/AppContext";
+import { useAppState, useDispatch } from "../store/AppContext";
 import type { ClaimDetail, ClaimList, ReviewStatus } from "../types";
 import "../data.css";
 
@@ -9,6 +9,7 @@ const REVIEW_TONE: Record<ReviewStatus, string> = { accepted: "ok", rejected: "e
 
 export function EvidencePanel({ sourceFilter, onClearSource }: { sourceFilter: string; onClearSource: () => void }) {
   const { currentProjectId: projectId } = useAppState();
+  const dispatch = useDispatch();
   const [review, setReview] = useState<ReviewStatus | "">("");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
@@ -35,6 +36,7 @@ export function EvidencePanel({ sourceFilter, onClearSource }: { sourceFilter: s
       const detail = await api.claims.get(projectId, claimId);
       setSelected(detail);
       setNote(detail.review_note ?? "");
+      dispatch({ type: "SET_SELECTION", payload: { kind: "claim", id: claimId } });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not open claim.");
     }

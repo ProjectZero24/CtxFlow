@@ -1,21 +1,18 @@
 import { useState, useEffect } from "react";
-import { useAppState, useDispatch } from "../store/AppContext";
+import { useAppState } from "../store/AppContext";
 import { api } from "../api";
 import type { TraceResponse } from "../types";
 
 type TraceTab = "supporting" | "superseded" | "contradictions" | "sources";
 
-export function TracePanel() {
+export function TraceView({ nodeId }: { nodeId: string }) {
   const state = useAppState();
-  const dispatch = useDispatch();
-  const nodeId = state.traceNodeId;
 
   const [trace, setTrace] = useState<TraceResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<TraceTab>("supporting");
 
   useEffect(() => {
-    if (!nodeId) { setTrace(null); return; }
     setLoading(true);
     setTrace(null);
     api.trace(nodeId, state.currentProjectId)
@@ -23,28 +20,6 @@ export function TracePanel() {
       .catch(() => setTrace(null))
       .finally(() => setLoading(false));
   }, [nodeId, state.currentProjectId]);
-
-  if (!nodeId) {
-    return (
-      <aside className="trace-panel trace-empty-panel">
-        <div className="trace-empty">
-          <div className="trace-empty-icon" aria-hidden>
-            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth={1.5}>
-              <circle cx="24" cy="24" r="8" />
-              <circle cx="8"  cy="40" r="5" />
-              <circle cx="40" cy="40" r="5" />
-              <circle cx="24" cy="6"  r="5" />
-              <line x1="24" y1="16" x2="24" y2="19" />
-              <line x1="16" y1="27" x2="12" y2="36" />
-              <line x1="32" y1="27" x2="36" y2="36" />
-            </svg>
-          </div>
-          <h3>Evidence &amp; Trace</h3>
-          <p>Click a <code>[Node:…]</code> citation in an answer to inspect its provenance chain, superseded claims, and contradictions.</p>
-        </div>
-      </aside>
-    );
-  }
 
   const tabs: { id: TraceTab; label: string; count: number }[] = [
     { id: "supporting",     label: "Supporting",     count: trace?.provenance_chain.length ?? 0 },
@@ -54,26 +29,8 @@ export function TracePanel() {
   ];
 
   return (
-    <aside className="trace-panel">
-      <div className="trace-header">
-        <div>
-          <div className="trace-header-label">Evidence Trace</div>
-          <code className="trace-node-id">{nodeId}</code>
-        </div>
-        <button
-          className="btn-icon"
-          onClick={() => dispatch({ type: "SET_TRACE_NODE", payload: null })}
-          title="Close"
-          aria-label="Close trace panel"
-        >
-          <svg viewBox="0 0 20 20" fill="currentColor">
-            <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" />
-          </svg>
-        </button>
-      </div>
-
-      {/* Tab bar */}
-      <div className="trace-tabs" role="tablist">
+    <>
+      <div className="trace-tabs" role="tablist" aria-label="Evidence trace">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -88,7 +45,6 @@ export function TracePanel() {
         ))}
       </div>
 
-      {/* Content */}
       <div className="trace-content" role="tabpanel">
         {loading && (
           <div className="trace-loading">
@@ -126,7 +82,7 @@ export function TracePanel() {
         {!loading && tab === "contradictions" && (
           <ul className="trace-list">
             {(trace?.contradictions ?? []).length === 0
-              ? <li className="trace-empty-item">No contradictions detected ✓</li>
+              ? <li className="trace-empty-item">No contradictions detected</li>
               : trace!.contradictions.map((c, i) => (
                 <li key={i} className="trace-item trace-contradiction">
                   <div className="trace-relation">contradicts via {c.relation}</div>
@@ -149,6 +105,6 @@ export function TracePanel() {
           </ul>
         )}
       </div>
-    </aside>
+    </>
   );
 }

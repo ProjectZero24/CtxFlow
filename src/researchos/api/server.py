@@ -19,7 +19,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
 
 # ── Load .env before anything reads os.environ ────────────────────────────────
 try:
@@ -45,6 +45,7 @@ from researchos.agents.trace import TraceAgent
 from researchos.api.routes import artifacts as artifacts_routes
 from researchos.api.routes import chat as chat_routes
 from researchos.api.routes import claims as claims_routes
+from researchos.api.routes import coordinator as coordinator_routes
 from researchos.api.routes import datasets as datasets_routes
 from researchos.api.routes import notes as notes_routes
 from researchos.api.routes import papers as papers_routes
@@ -63,6 +64,7 @@ from researchos.api.schemas import (
 )
 from researchos.gateway import ModelGateway, create_model_gateway
 from researchos.harness import ToolHarness
+from researchos.coordinator import CoordinatorManager
 from researchos.workstation import Workstation
 from researchos.activity import ActivityLog
 from researchos.orchestration.research_tasks import ResearchLimits
@@ -132,9 +134,153 @@ def create_app(
     # Shared state container
     state: Dict[str, Any] = {}
 
+    def _prepare_research_run(
+        project_id: str,
+        query: str,
+        session_id: str,
+        token_budget: int,
+        memory_loop: Optional[asyncio.AbstractEventLoop],
+    ) -> Tuple[str, Any, Callable[..., Dict[str, Any]]]:
+        """Persist a running record and return (run_id, workflow, execute(on_event, cancel_event))."""
+        ws: ResearchWorkspace = state["workspace"]
+        run_id = new_run_id()
+        started_at = time.time()
+        conversation_history = ws.conversation_history(project_id, session_id)
+        previous_context_ids: List[str] = []
+        try:
+            last_runs = ws.list_runs(project_id=project_id, limit=1, session_id=session_id)
+        except Exception:  # noqa: BLE001 — continuity is a hint, never a requirement
+            logger.warning("Could not load the previous run for memory continuity")
+            last_runs = []
+        if last_runs:
+            previous_context_ids = [
+                str(item) for item in last_runs[0].get("memory_context_ids") or []
+            ]
+        try:
+            ws.save_run(
+                {
+                    "run_id": run_id,
+                    "project_id": project_id,
+                    "session_id": session_id,
+                    "query": query,
+                    "status": "running",
+                    "success": None,
+                    "started_at": started_at,
+                    "ended_at": None,
+                    "answer": "",
+                }
+            )
+        except Exception as exc:
+            logger.exception("Failed to persist incoming research prompt")
+            raise RuntimeError("Could not persist the conversation prompt.") from exc
+
+        def _save_graph() -> None:
+            bump_graph_revision(project_id)
+            ws.save_graph(project_id)
+
+        workflow = build_orchestrator(
+            ws.get_graph(project_id),
+            literature_search=state.get("literature_search"),
+            paper_reader=state.get("paper_reader"),
+            llm=state.get("model_gateway"),
+            persist=_save_graph,
+            web_search=state.get("web_search"),
+            source_fetch=state.get("source_fetch"),
+            limits=state.get("research_limits"),
+            context_provider=state.get("context_provider"),
+            memory_loop=memory_loop,
+        )
+
+        def execute(
+            on_event: Optional[Callable[[Dict[str, Any]], None]],
+            cancel_event: Optional[threading.Event],
+        ) -> Dict[str, Any]:
+            try:
+                result = workflow.run(
+                    query=query,
+                    run_id=run_id,
+                    project_id=project_id,
+                    session_id=session_id,
+                    conversation_history=conversation_history,
+                    token_budget=max(1, int(token_budget)),
+                    on_event=on_event,
+                    cancel_event=cancel_event,
+                    previous_context_ids=previous_context_ids,
+                )
+            except Exception as exc:
+                logger.exception("Research workflow raised outside its failure handler")
+                result = {
+                    "run_id": run_id,
+                    "project_id": project_id,
+                    "session_id": session_id,
+                    "query": query,
+                    "status": "failed",
+                    "success": False,
+                    "answer": "",
+                    "errors": [str(exc)],
+                    "alerts": [],
+                    "events": [],
+                }
+            result["session_id"] = session_id
+            result["started_at"] = started_at
+            result["ended_at"] = time.time()
+            try:
+                ws.save_run(result)
+            except Exception:
+                logger.exception("Failed to persist completed research run")
+                result["degraded"] = True
+                result["status"] = "degraded" if result.get("success") else "failed"
+                result["errors"] = list(result.get("errors") or []) + [
+                    "Conversation history could not be updated with the final answer."
+                ]
+                result["alerts"] = list(result.get("alerts") or []) + [
+                    {
+                        "type": "persistence",
+                        "message": "The answer was generated but could not be saved to conversation history.",
+                    }
+                ]
+            activity = state.get("activity")
+            if activity is not None:
+                try:
+                    activity.record(project_id, "run_completed", {
+                        "run_id": run_id,
+                        "query": query[:300],
+                        "status": result.get("status"),
+                        "model_status": result.get("model_status"),
+                    })
+                except Exception:  # noqa: BLE001 - activity is best-effort
+                    logger.warning("Could not record run activity")
+            return result
+
+        return run_id, workflow, execute
+
+    def _research_run_skill(
+        project_id: str, query: str, token_budget: int = 2048, cancel_token: str = ""
+    ) -> Dict[str, Any]:
+        project = sanitize_project_id(project_id)
+        _run_id, _workflow, execute = _prepare_research_run(
+            project, query, "coordinator", token_budget, state.get("event_loop")
+        )
+        coordinator = state.get("coordinator")
+        cancel_event = (
+            coordinator.cancel_event_for(cancel_token)
+            if coordinator is not None and cancel_token
+            else None
+        )
+        result = execute(None, cancel_event)
+        return {
+            "run_id": result.get("run_id"),
+            "status": result.get("status"),
+            "success": bool(result.get("success")),
+            "cited_nodes": len(result.get("cited_nodes") or []),
+            "graph_nodes": result.get("graph_nodes", 0),
+            "errors": [str(e)[:300] for e in (result.get("errors") or [])][:5],
+        }
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         nonlocal ctxflow, skill_registry, router_agent, workspace, workstation
+        state["event_loop"] = asyncio.get_running_loop()
 
         # 1a. Resolve the ResearchWorkspace (project-scoped persistence)
         graph_backend = None
@@ -372,12 +518,33 @@ def create_app(
                 workstation_root = Path(workstation_tempdir.name)
             workstation = Workstation(workstation_root)
         workstation.register_skills(skill_registry, graph_for=workspace.get_graph, llm=llm)
+        if not skill_registry.has_skill("research_run"):
+            skill_registry.register_function(
+                name="research_run",
+                fn=_research_run_skill,
+                description="Run the full research workflow for a project query and persist the run.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "project_id": {"type": "string"},
+                        "query": {"type": "string"},
+                        "token_budget": {"type": "integer", "minimum": 1},
+                        "cancel_token": {"type": "string"},
+                    },
+                    "required": ["project_id", "query"],
+                },
+                output_schema={"type": "object"},
+                tags=["research", "workflow"],
+            )
         state["workstation"] = workstation
         app.state.workstation = workstation
         state["activity"] = ActivityLog(workstation.store)
 
         tool_harness = ToolHarness(skill_registry)
         state["tool_harness"] = tool_harness
+        coordinator = CoordinatorManager(state)
+        state["coordinator"] = coordinator
+        app.state.coordinator = coordinator
 
         # 4. Initialize Multi-Agent Pipeline (legacy /api/chat path)
         if router_agent is None:
@@ -420,10 +587,12 @@ def create_app(
         datasets_routes.set_app_state(state)
         artifacts_routes.set_app_state(state)
         claims_routes.set_app_state(state)
+        coordinator_routes.set_app_state(state)
 
         yield
 
         # Teardown
+        coordinator.shutdown()
         if workstation_tempdir is not None:
             workstation_tempdir.cleanup()
         try:
@@ -474,6 +643,7 @@ def create_app(
     app.include_router(datasets_routes.router)
     app.include_router(artifacts_routes.router)
     app.include_router(claims_routes.router)
+    app.include_router(coordinator_routes.router)
 
     # Root & Health Endpoints
     @app.get("/health", response_model=HealthResponse, tags=["system"])
@@ -622,13 +792,6 @@ def create_app(
         The final event is event=done with the full run record.
         """
         ws: Optional[ResearchWorkspace] = state.get("workspace")
-        gw: Optional[ModelGateway] = state.get("model_gateway")
-        lit_search: Optional[LiteratureSearchSkill] = state.get("literature_search")
-        paper_reader_skill: Optional[PaperReaderSkill] = state.get("paper_reader")
-        web_search_skill: Optional[WebSearchSkill] = state.get("web_search")
-        source_fetch_skill: Optional[SourceFetchSkill] = state.get("source_fetch")
-        limits: Optional[ResearchLimits] = state.get("research_limits")
-
         if not ws:
             raise HTTPException(503, detail="Workspace not initialized")
         try:
@@ -636,60 +799,15 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(400, detail=str(exc)) from exc
 
-        run_id = new_run_id()
-        started_at = time.time()
-        conversation_history = ws.conversation_history(project_id, session_id)
-        previous_context_ids: List[str] = []
-        try:
-            last_runs = ws.list_runs(project_id=project_id, limit=1, session_id=session_id)
-        except Exception:  # noqa: BLE001 — continuity is a hint, never a requirement
-            logger.warning("Could not load the previous run for memory continuity")
-            last_runs = []
-        if last_runs:
-            previous_context_ids = [
-                str(item) for item in last_runs[0].get("memory_context_ids") or []
-            ]
-        try:
-            ws.save_run(
-                {
-                    "run_id": run_id,
-                    "project_id": project_id,
-                    "session_id": session_id,
-                    "query": query,
-                    "status": "running",
-                    "success": None,
-                    "started_at": started_at,
-                    "ended_at": None,
-                    "answer": "",
-                }
-            )
-        except Exception as exc:
-            logger.exception("Failed to persist incoming research prompt")
-            raise HTTPException(
-                500, detail="Could not persist the conversation prompt."
-            ) from exc
-        project_graph = ws.get_graph(project_id)
-
-        def _save_graph() -> None:
-            bump_graph_revision(project_id)
-            ws.save_graph(project_id)
-
         # Thread-safe event queue: workflow runs in a thread; SSE reads here
         event_queue: asyncio.Queue = asyncio.Queue()
         loop = asyncio.get_running_loop()
-
-        workflow = build_orchestrator(
-            project_graph,
-            literature_search=lit_search,
-            paper_reader=paper_reader_skill,
-            llm=gw,
-            persist=_save_graph,
-            web_search=web_search_skill,
-            source_fetch=source_fetch_skill,
-            limits=limits,
-            context_provider=state.get("context_provider"),
-            memory_loop=loop,
-        )
+        try:
+            run_id, workflow, execute = _prepare_research_run(
+                project_id, query, session_id, token_budget, loop
+            )
+        except RuntimeError as exc:
+            raise HTTPException(500, detail=str(exc)) from exc
 
         def on_event(ev: Dict[str, Any]) -> None:
             loop.call_soon_threadsafe(event_queue.put_nowait, ev)
@@ -698,62 +816,7 @@ def create_app(
         result_holder: Dict[str, Any] = {}
 
         def _run_workflow() -> None:
-            try:
-                result = workflow.run(
-                    query=query,
-                    run_id=run_id,
-                    project_id=project_id,
-                    session_id=session_id,
-                    conversation_history=conversation_history,
-                    token_budget=max(1, int(token_budget)),
-                    on_event=on_event,
-                    cancel_event=cancel_event,
-                    previous_context_ids=previous_context_ids,
-                )
-            except Exception as exc:
-                logger.exception("Research workflow raised outside its failure handler")
-                result = {
-                    "run_id": run_id,
-                    "project_id": project_id,
-                    "session_id": session_id,
-                    "query": query,
-                    "status": "failed",
-                    "success": False,
-                    "answer": "",
-                    "errors": [str(exc)],
-                    "alerts": [],
-                    "events": [],
-                }
-            result["session_id"] = session_id
-            result["started_at"] = started_at
-            result["ended_at"] = time.time()
-            try:
-                ws.save_run(result)
-            except Exception:
-                logger.exception("Failed to persist completed research run")
-                result["degraded"] = True
-                result["status"] = "degraded" if result.get("success") else "failed"
-                result["errors"] = list(result.get("errors") or []) + [
-                    "Conversation history could not be updated with the final answer."
-                ]
-                result["alerts"] = list(result.get("alerts") or []) + [
-                    {
-                        "type": "persistence",
-                        "message": "The answer was generated but could not be saved to conversation history.",
-                    }
-                ]
-            activity = state.get("activity")
-            if activity is not None:
-                try:
-                    activity.record(project_id, "run_completed", {
-                        "run_id": run_id,
-                        "query": query[:300],
-                        "status": result.get("status"),
-                        "model_status": result.get("model_status"),
-                    })
-                except Exception:  # noqa: BLE001 - activity is best-effort
-                    logger.warning("Could not record run activity")
-            result_holder["result"] = result
+            result_holder["result"] = execute(on_event, cancel_event)
             loop.call_soon_threadsafe(event_queue.put_nowait, None)  # sentinel
 
         async def event_generator() -> AsyncGenerator[Dict[str, Any], None]:

@@ -26,6 +26,8 @@ ALLOWED_TOOLS: FrozenSet[str] = frozenset(
         "academic_ocr",
         "document_compose",
         "latex_compile",
+        "artifact_build",
+        "research_run",
     }
 )
 
@@ -57,6 +59,7 @@ _INJECTION_PATTERNS = (
 )
 
 MAX_QUERY_CHARS = 8000
+MAX_RESEARCH_RUN_QUERY_CHARS = 2000
 MAX_PDF_BYTES = 20 * 1024 * 1024
 ALLOWED_PDF_TYPES = frozenset({"application/pdf", "application/x-pdf", ""})
 
@@ -140,6 +143,14 @@ def validate_tool_args(name: str, args: Optional[dict[str, Any]]) -> GuardVerdic
             # Absolute Windows paths for uploaded temp files are allowed; block traversal.
             if ".." in path:
                 return GuardVerdict(allowed=False, reason="pdf_path must not contain '..'.")
+    if name == "research_run":
+        query = payload.get("query")
+        if not isinstance(query, str) or not query.strip() or len(query) > MAX_RESEARCH_RUN_QUERY_CHARS:
+            return GuardVerdict(
+                allowed=False,
+                reason=f"research_run requires query:string of 1–{MAX_RESEARCH_RUN_QUERY_CHARS} characters.",
+            )
+        return guard_query(query)
     return GuardVerdict()
 
 

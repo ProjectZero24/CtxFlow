@@ -1,0 +1,52 @@
+import type { LucideIcon } from "lucide-react";
+import {
+  Archive,
+  FileText,
+  History,
+  LayoutDashboard,
+  Library,
+  ListChecks,
+  MessageSquare,
+  Network,
+  Table,
+  Workflow,
+} from "lucide-react";
+
+export type View =
+  | "overview" | "coordinator" | "sources" | "evidence" | "graph"
+  | "memory" | "chat" | "data" | "reports" | "activity";
+
+export interface ViewDef {
+  id: View;
+  label: string;
+  hint: string;
+  icon: LucideIcon;
+}
+
+export const VIEWS: ViewDef[] = [
+  { id: "overview", label: "Overview", hint: "Objective, milestones, health and sharing", icon: LayoutDashboard },
+  { id: "coordinator", label: "Coordinator", hint: "Preview and run the next research steps", icon: Workflow },
+  { id: "activity", label: "Activity", hint: "Decisions, experiments and changes over time", icon: History },
+  { id: "sources", label: "Sources", hint: "Documents, DOIs and the bibliography", icon: Library },
+  { id: "evidence", label: "Evidence", hint: "Review extracted claims and their provenance", icon: ListChecks },
+  { id: "graph", label: "Graph", hint: "Explore project knowledge", icon: Network },
+  { id: "memory", label: "Memory", hint: "Durable memory by tier", icon: Archive },
+  { id: "data", label: "Data", hint: "Versioned datasets, analyses and charts", icon: Table },
+  { id: "reports", label: "Reports", hint: "Cited, reproducible reports", icon: FileText },
+  { id: "chat", label: "Ask", hint: "Ask questions grounded in project evidence", icon: MessageSquare },
+];
+
+export const VIEW_BY_ID = Object.fromEntries(VIEWS.map((v) => [v.id, v])) as Record<View, ViewDef>;
+
+export const VIEW_GROUPS: { label: string; views: View[] }[] = [
+  { label: "Project", views: ["overview", "coordinator", "activity"] },
+  { label: "Literature", views: ["sources"] },
+  { label: "Knowledge", views: ["evidence", "graph", "memory"] },
+  { label: "Data", views: ["data"] },
+  { label: "Documents", views: ["reports"] },
+  { label: "Ask", views: ["chat"] },
+];
+
+export function isView(value: string): value is View {
+  return value in VIEW_BY_ID;
+}

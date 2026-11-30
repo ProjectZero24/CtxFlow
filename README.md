@@ -303,10 +303,10 @@ Open <http://127.0.0.1:8000>. The workspace exposes:
 | Skill discovery | `GET /api/skills` |
 | OpenAPI docs | `GET /docs` |
 
-The UI is dependency-free (vanilla JS/SVG) and ships inside the wheel, so
-it needs no npm build. Clicking a citation or graph node opens the
-Research Trace panel: provenance chain, superseded claims, contradictions,
-and source papers.
+The UI is a React app built from `frontend/` into `src/researchos/web`, so the
+wheel ships the built files and needs no npm at runtime. Clicking a citation,
+claim or graph node shows it in the Inspector: provenance chain, superseded
+claims, contradictions, and source papers.
 
 ### Orchestration (LangGraph) and arXiv MCP
 
@@ -342,6 +342,32 @@ than failed. `LiteratureSearchSkill.transport_stats` exposes
 The checked-in demo corpus (`src/researchos/demo/corpus.json`) is **22 real
 arXiv papers** with curated `supersedes` / `contradicts` relations between real
 claims; `POST /api/demo/seed` is idempotent per arXiv ID.
+
+### Coordinator
+
+The Coordinator tab runs an optional, bounded loop that advances a project on
+its own: it snapshots project state, lists eligible actions with fixed rules,
+lets a selector pick one, runs it through the `ToolHarness`, and repeats.
+Actions are research runs on the objective, dataset analysis, a chart per
+analysed dataset, a drafted cited report, and rebuilding stale reports. A
+missing objective or unreviewed claims pause the session as `waiting_human`.
+
+```bash
+export RESEARCHOS_COORDINATOR_SELECTOR=laya            # laya (default) | rules
+export RESEARCHOS_COORDINATOR_LAYA_MIN_CONFIDENCE=0.5  # below this, use rules
+export RESEARCHOS_COORDINATOR_LAYA_TIMEOUT=30          # seconds per choice
+```
+
+Without the `laya` package, or on timeout, error or low confidence, the rule
+choice is used and the reason is stored on the step. Sessions stop on `done`,
+the step/minute/research-run budgets, two consecutive failures, or two steps
+with no state change.
+
+| Purpose | Route |
+|---|---|
+| Preview next step | `GET /api/projects/{id}/coordinator/next?selector=` |
+| Start / list sessions | `POST` / `GET /api/projects/{id}/coordinator/sessions` |
+| Session detail / stop | `GET .../sessions/{sid}`, `POST .../sessions/{sid}/stop` |
 
 ### Model consumption
 

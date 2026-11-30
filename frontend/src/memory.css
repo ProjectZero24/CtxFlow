@@ -1,16 +1,16 @@
 .memory-list {
   flex: 1;
   overflow-y: auto;
-  padding: 12px 16px;
+  padding: var(--spacing-5) var(--spacing-6);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--spacing-3);
 }
 .memory-item {
-  background: var(--bg-2);
+  background: var(--surface-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 10px 12px;
+  padding: var(--spacing-4) var(--spacing-5);
 }
 .memory-meta {
   display: flex;
@@ -20,8 +20,8 @@
 }
 .memory-text {
   margin: 0;
-  font-size: 12.5px;
-  color: var(--text-2);
+  font-size: var(--text-md);
+  color: var(--text-secondary);
   line-height: 1.5;
   white-space: pre-wrap;
 }

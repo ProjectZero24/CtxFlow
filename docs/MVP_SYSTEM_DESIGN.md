@@ -115,11 +115,21 @@ The navigation is stable, but a view may show an empty state or a clear
 capability-unavailable state until its execution-plan phase is complete. Do not
 present an unimplemented feature as if it were operational.
 
+On screen the shell is a workstation, not a chat page: a compact top bar
+(project switcher, command search, running-task indicator, status, theme), a
+resizable project explorer grouped by research lifecycle, tabbed views in the
+centre, and a resizable Inspector that shows the provenance of whatever citation,
+claim or graph node is selected. A command palette (`Ctrl+K`) reaches every view
+and common action. The visual system is calm and neutral (light and dark themes,
+one muted sage accent, no gradients or glow), defined as tokens in
+`frontend/src/styles/tokens.css`.
+
 ### 3.2 Workspace views
 
 | View | User purpose | Core content |
 |---|---|---|
 | Overview | Understand project state and continue work | Objective, recent runs, source counts, pending reviews, datasets, recent artifacts, degraded-service notices |
+| Coordinator | Let the system advance the project within budgets | Next-step preview, selector/fallback reason, budgets, step log, human checkpoints, session history |
 | Sources | Find and manage the literature | Search/import, source identity and version, access level, processing status, metadata, source text and page/section locations |
 | Knowledge and evidence | Inspect what the project currently knows | Claims, supporting/contradicting evidence, provenance, review status, graph relationships, supersession |
 | Research chat and runs | Ask a project-scoped question or run a bounded workflow | Streaming progress, answer, citations, alerts, selected context metadata, saved run history |
@@ -351,6 +361,31 @@ reference -> generate formats -> compile PDF in isolated process if available
   checksums, and build status. Changed inputs mark dependent artifacts stale;
   rebuilding uses current inputs only when the user requests refresh.
 
+### 6.5 Coordinator sessions
+
+```text
+snapshot project state -> rule engine lists eligible actions -> selector picks
+one (Laya, rules fallback) -> ToolHarness runs one allowlisted skill ->
+re-snapshot -> repeat until done, checkpoint, budget, or no progress
+```
+
+- Optional and user-started; the interactive workflows above stay the default.
+- Eligible actions, in priority order: rebuild stale reports
+  (`artifact_build`), research run on the objective (`research_run`), analyze
+  unanalysed datasets, chart analysed datasets, draft a cited report
+  (`document_compose`). Missing objective and unreviewed claims are human
+  checkpoints that end the session as `waiting_human` with a target view.
+- Laya only chooses among eligible auto actions (or `stop`) from a state
+  summary without source text. Heuristic router, timeout, error, invalid answer
+  or low confidence falls back to the first rule candidate and records why.
+- Budgets: steps (default 8, max 25), minutes (30, max 120), research runs
+  (2, max 5). Two consecutive failed steps end the session as `failed`; two
+  steps without a state change end it as `no_progress`. One session per
+  project, two per process.
+- Sessions persist under the project store; a session left `running` by a
+  restart reads back as `interrupted`. Start, step, and stop are written to
+  project activity with actor `coordinator`.
+
 ## 7. API and event contracts
 
 ### 7.1 API boundary
@@ -368,6 +403,7 @@ The current surface includes:
 | Memory | `/api/memory/page` when the optional memory path is enabled |
 | Datasets and analyses | dataset routes under `/api/datasets` |
 | Reports and artifacts | artifact routes under `/api/artifacts` |
+| Coordinator | `GET /api/projects/{id}/coordinator/next`, `POST`/`GET /api/projects/{id}/coordinator/sessions`, `GET .../sessions/{sid}`, `POST .../sessions/{sid}/stop` |
 | Provider/skill visibility | `/api/model/usage`, `/api/skills` |
 
 New routes must use typed request/response schemas, explicit project scope,

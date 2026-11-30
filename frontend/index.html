@@ -3,8 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ResearchOS — AI Research Workspace</title>
-    <meta name="description" content="Multi-agent AI research assistant with graph memory and evidence provenance." />
+    <title>ResearchOS</title>
+    <meta name="description" content="Local-first research workstation with graph memory and evidence provenance." />
+    <script>
+      // Set the theme before first paint to avoid a light/dark flash.
+      (function () {
+        var t = localStorage.getItem("researchos.theme");
+        if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.dataset.theme = t;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

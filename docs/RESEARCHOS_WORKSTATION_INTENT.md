@@ -206,8 +206,12 @@ These roles require task-specific interfaces, labeled evaluation data,
 calibration checks, abstention behavior, and measured comparison with
 deterministic baselines. Laya should not be treated as a general conversational
 planner or an oracle. In the current repository, Laya is an opt-in
-memory-context decision adapter; its broader coordinator/router/judge roles
-are future requirements, not verified current capabilities.
+memory-context decision adapter and the default coordinator signal: the
+coordinator (`researchos.coordinator`) asks it to pick one action from a
+rule-computed eligible set, falls back to rules on timeout, error, invalid or
+low-confidence answers, and keeps execution, budgets and stop conditions
+deterministic. Its judge and broader router roles, and a measured comparison
+of its coordinator choices against rules, remain future requirements.
 
 ## 5. Capability requirements
 

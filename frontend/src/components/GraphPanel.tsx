@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
+import { Maximize, Minus, Network, Plus, RefreshCw, Search, X } from "lucide-react";
 import { api } from "../api";
 import type { GraphData, GraphEdge, GraphNode, GraphPage } from "../types";
 import { useApp } from "../store/AppContext";
@@ -25,23 +26,45 @@ interface DragState {
   moved: boolean;
 }
 
-const NODE_COLORS: Record<string, string> = {
-  paper: "#68a7ff",
-  claim: "#a78bfa",
-  method: "#42d3b5",
-  result: "#f5b84b",
-  finding: "#fb7185",
-  hypothesis: "#fb7185",
-  note: "#f59e0b",
-  answer: "#4ade80",
-  source: "#38bdf8",
-  generic: "#8794a8",
-};
-
-const SUPERSEDED_COLOR = "#ef6475";
-const EDGE_COLOR = "rgba(142, 157, 181, 0.18)";
-const SELECTED_COLOR = "#c4b5fd";
+const NODE_TYPES = new Set([
+  "paper", "claim", "method", "result", "finding", "hypothesis", "note", "answer", "source",
+]);
 const REFRESH_INTERVAL_MS = 2500;
+
+// Canvas cannot read CSS variables, so the theme tokens are resolved here.
+interface Palette {
+  nodes: Record<string, string>;
+  edge: string;
+  edgeActive: string;
+  selected: string;
+  label: string;
+  bg: string;
+  font: string;
+}
+
+function readPalette(): Palette {
+  const style = getComputedStyle(document.documentElement);
+  const token = (name: string) => style.getPropertyValue(`--graph-${name}`).trim();
+  const nodes: Record<string, string> = { superseded: token("superseded"), generic: token("generic") };
+  for (const type of NODE_TYPES) nodes[type] = token(type);
+  return {
+    nodes,
+    edge: token("edge"),
+    edgeActive: token("edge-active"),
+    selected: token("selected"),
+    label: token("label"),
+    bg: token("bg"),
+    font: style.getPropertyValue("--font-sans").trim(),
+  };
+}
+
+function typeToken(type: string): string {
+  return NODE_TYPES.has(type) ? type : "generic";
+}
+
+function nodeToken(node: GraphNode): string {
+  return node.status === "superseded" ? "superseded" : typeToken(node.node_type);
+}
 
 function hashString(value: string): number {
   let hash = 2166136261;
@@ -50,11 +73,6 @@ function hashString(value: string): number {
     hash = Math.imul(hash, 16777619);
   }
   return hash >>> 0;
-}
-
-function nodeColor(node: GraphNode): string {
-  if (node.status === "superseded") return SUPERSEDED_COLOR;
-  return NODE_COLORS[node.node_type] ?? NODE_COLORS.generic;
 }
 
 function layoutGraph(data: GraphData, previous: Map<string, Point>): Map<string, Point> {
@@ -219,7 +237,16 @@ export function GraphPanel() {
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-  const selectedNodeId = state.traceNodeId;
+  const [palette, setPalette] = useState<Palette>(readPalette);
+  const selectedNodeId = state.selection?.id ?? null;
+  const select = (id: string | null) =>
+    dispatch({ type: "SET_SELECTION", payload: id ? { kind: "node", id } : null });
+
+  useEffect(() => {
+    const onTheme = () => setPalette(readPalette());
+    window.addEventListener("researchos:theme", onTheme);
+    return () => window.removeEventListener("researchos:theme", onTheme);
+  }, []);
 
   const fitGraph = useCallback((points: Map<string, Point>) => {
     if (!points.size || !size.width || !size.height) return;
@@ -390,7 +417,7 @@ export function GraphPanel() {
     if (!context) return;
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.clearRect(0, 0, size.width, size.height);
-    context.fillStyle = "#0b0e14";
+    context.fillStyle = palette.bg;
     context.fillRect(0, 0, size.width, size.height);
     context.save();
     context.translate(viewport.x, viewport.y);
@@ -402,7 +429,7 @@ export function GraphPanel() {
       const target = positions.get(edge.target_id);
       if (!source || !target) continue;
       const highlighted = selectedNodeId === edge.source_id || selectedNodeId === edge.target_id;
-      context.strokeStyle = highlighted ? "rgba(196, 181, 253, 0.8)" : EDGE_COLOR;
+      context.strokeStyle = highlighted ? palette.edgeActive : palette.edge;
       context.lineWidth = highlighted ? 1.6 / viewport.zoom : 0.75 / viewport.zoom;
       context.beginPath();
       context.moveTo(source.x, source.y);
@@ -419,24 +446,24 @@ export function GraphPanel() {
       const hovered = node.id === hoveredNodeId;
       context.beginPath();
       context.arc(point.x, point.y, (selected || hovered ? radius + 3 : radius) / viewport.zoom, 0, Math.PI * 2);
-      context.fillStyle = nodeColor(node);
+      context.fillStyle = palette.nodes[nodeToken(node)];
       context.globalAlpha = selectedNodeId && !neighbors.has(node.id) ? 0.36 : 0.95;
       context.fill();
       context.globalAlpha = 1;
       if (selected || hovered) {
-        context.strokeStyle = SELECTED_COLOR;
+        context.strokeStyle = palette.selected;
         context.lineWidth = 1.8 / viewport.zoom;
         context.stroke();
         const label = (node.summary || node.content || node.node_type).replace(/\s+/g, " ").slice(0, 54);
-        context.font = `${12 / viewport.zoom}px Inter, system-ui, sans-serif`;
-        context.fillStyle = "#f4f3ff";
+        context.font = `${12 / viewport.zoom}px ${palette.font}`;
+        context.fillStyle = palette.label;
         context.textAlign = "left";
         context.fillText(label, point.x + radius / viewport.zoom + 7 / viewport.zoom, point.y + 4 / viewport.zoom);
       }
     }
 
     context.restore();
-  }, [degrees, graph.edges, graph.nodes, hoveredNodeId, neighbors, positions, selectedNodeId, size.height, size.width, viewport, visibleNodeIds]);
+  }, [degrees, graph.edges, graph.nodes, hoveredNodeId, neighbors, palette, positions, selectedNodeId, size.height, size.width, viewport, visibleNodeIds]);
 
   useEffect(() => {
     draw();
@@ -502,7 +529,7 @@ export function GraphPanel() {
   const onPointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    if (drag.nodeId && !drag.moved) dispatch({ type: "SET_TRACE_NODE", payload: drag.nodeId });
+    if (drag.nodeId && !drag.moved) select(drag.nodeId);
     dragRef.current = null;
   };
 
@@ -543,7 +570,7 @@ export function GraphPanel() {
         y: size.height / 2 - point.y * current.zoom,
       }));
     }
-    dispatch({ type: "SET_TRACE_NODE", payload: node.id });
+    select(node.id);
     setTypeFilter("all");
     setSearch("");
   };
@@ -564,9 +591,7 @@ export function GraphPanel() {
         <div className="graph-controls">
           <label className="graph-search">
             <span className="sr-only">Search graph nodes</span>
-            <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden>
-              <path fillRule="evenodd" d="M8.5 3a5.5 5.5 0 103.447 9.785l3.634 3.634a1 1 0 001.414-1.414l-3.634-3.634A5.5 5.5 0 008.5 3zM5 8.5a3.5 3.5 0 117 0 3.5 3.5 0 01-7 0z" clipRule="evenodd" />
-            </svg>
+            <Search aria-hidden />
             <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Find a node…" />
           </label>
           <select
@@ -584,16 +609,14 @@ export function GraphPanel() {
             title="Refresh graph"
             aria-label="Refresh graph"
           >
-            <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden>
-              <path d="M3 10a7 7 0 0112.04-4.9V3.5a1 1 0 112 0v4h-4a1 1 0 110-2h.58A5 5 0 105 10a1 1 0 11-2 0zm14 0a1 1 0 112 0 7 7 0 01-12.04 4.9v1.6a1 1 0 11-2 0v-4h4a1 1 0 110 2h-.58A5 5 0 0015 10z" />
-            </svg>
+            <RefreshCw aria-hidden />
           </button>
         </div>
         {searchResults.length > 0 && (
           <div className="graph-search-results" role="listbox" aria-label="Matching graph nodes">
             {searchResults.map((node) => (
               <button key={node.id} role="option" aria-selected={node.id === selectedNodeId} onClick={() => focusNode(node)}>
-                <span className="graph-result-dot" style={{ backgroundColor: nodeColor(node) }} />
+                <span className="graph-result-dot" style={{ backgroundColor: `var(--graph-${nodeToken(node)})` }} />
                 <span className="graph-result-copy">
                   <strong>{node.summary || node.content.slice(0, 72) || node.node_type}</strong>
                   <small>{node.node_type} · {node.id.slice(0, 14)}</small>
@@ -629,31 +652,22 @@ export function GraphPanel() {
         {!loading && graph.nodes.length === 0 && !error && (
           <div className="graph-empty">
             <div className="graph-empty-icon" aria-hidden>
-              <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth={1.5}>
-                <circle cx="24" cy="24" r="7" />
-                <circle cx="9" cy="11" r="4" />
-                <circle cx="39" cy="12" r="4" />
-                <circle cx="12" cy="38" r="4" />
-                <circle cx="38" cy="37" r="4" />
-                <path d="m18 19-6-5m18 5 6-5M18 29l-4 6m16-6 5 6" />
-              </svg>
+              <Network width="100%" height="100%" strokeWidth={1.25} />
             </div>
             <strong>No graph nodes yet</strong>
             <span>Ingest a paper, add a note, or run research to build this project graph.</span>
           </div>
         )}
         <div className="graph-canvas-actions">
-          <button onClick={() => zoomBy(1.25)} title="Zoom in" aria-label="Zoom in">+</button>
-          <button onClick={() => zoomBy(0.8)} title="Zoom out" aria-label="Zoom out">−</button>
+          <button onClick={() => zoomBy(1.25)} title="Zoom in" aria-label="Zoom in"><Plus aria-hidden /></button>
+          <button onClick={() => zoomBy(0.8)} title="Zoom out" aria-label="Zoom out"><Minus aria-hidden /></button>
           <button onClick={() => fitGraph(positions)} title="Fit graph to view" aria-label="Fit graph to view">
-            <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden>
-              <path d="M3 3h5v2H5v3H3V3zm9 0h5v5h-2V5h-3V3zM3 12h2v3h3v2H3v-5zm12 3v-3h2v5h-5v-2h3z" />
-            </svg>
+            <Maximize aria-hidden />
           </button>
         </div>
         <div className="graph-legend" aria-label="Node type legend">
           {types.slice(0, 6).map((type) => (
-            <span key={type}><i style={{ backgroundColor: NODE_COLORS[type] ?? NODE_COLORS.generic }} />{type}</span>
+            <span key={type}><i style={{ backgroundColor: `var(--graph-${typeToken(type)})` }} />{type}</span>
           ))}
           {types.length > 6 && <span>+{types.length - 6} types</span>}
         </div>
@@ -662,12 +676,12 @@ export function GraphPanel() {
 
       {activeSelection && (
         <div className="graph-selection">
-          <span className="graph-selection-dot" style={{ backgroundColor: nodeColor(activeSelection) }} />
+          <span className="graph-selection-dot" style={{ backgroundColor: `var(--graph-${nodeToken(activeSelection)})` }} />
           <span className="graph-selection-text">
             <strong>{activeSelection.summary || activeSelection.content.slice(0, 100) || activeSelection.node_type}</strong>
             <small>{activeSelection.node_type} · {activeSelection.status}</small>
           </span>
-          <button onClick={() => dispatch({ type: "SET_TRACE_NODE", payload: null })} aria-label="Clear selected graph node">×</button>
+          <button onClick={() => select(null)} aria-label="Clear selected graph node"><X size={14} aria-hidden /></button>
         </div>
       )}
     </section>

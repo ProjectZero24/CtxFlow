@@ -12,7 +12,12 @@ import type {
   WorkflowEvent,
 } from "../types";
 
-// ─── State ───────────────────────────────────────────────────────────────────
+// ─── State ─────────────────────────────────────────────────────────────────────────────
+
+export interface Selection {
+  kind: "node" | "claim";
+  id: string;
+}
 
 interface AppState {
   health: HealthResponse | null;
@@ -26,8 +31,7 @@ interface AppState {
   tasks: TaskProgress[];
   activeRunId: string | null;
   elapsedMs: number;
-  traceNodeId: string | null;
-  sidebarTab: "library" | "history";
+  selection: Selection | null;
 }
 
 const initialState: AppState = {
@@ -42,8 +46,7 @@ const initialState: AppState = {
   tasks: [],
   activeRunId: null,
   elapsedMs: 0,
-  traceNodeId: null,
-  sidebarTab: "library",
+  selection: null,
 };
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -66,8 +69,7 @@ type Action =
   | { type: "SET_ACTIVE_RUN"; payload: string | null }
   | { type: "SET_ELAPSED"; payload: number }
   | { type: "SET_RUNS"; payload: RunRecord[] }
-  | { type: "SET_TRACE_NODE"; payload: string | null }
-  | { type: "SET_SIDEBAR_TAB"; payload: "library" | "history" };
+  | { type: "SET_SELECTION"; payload: Selection | null };
 
 function applyTaskEvent(tasks: TaskProgress[], ev: WorkflowEvent): TaskProgress[] {
   if (!ev.task_id) return tasks;
@@ -98,7 +100,7 @@ function reducer(state: AppState, action: Action): AppState {
     case "SET_GRAPH_STATS": return { ...state, graphStats: action.payload };
     case "SET_PROJECTS":  return { ...state, projects: action.payload };
     case "ADD_PROJECT":   return { ...state, projects: [...state.projects, action.payload] };
-    case "SET_PROJECT":  return { ...state, currentProjectId: action.payload, graphStats: null, traceNodeId: null, messages: [], runs: [], stageState: {}, tasks: [] };
+    case "SET_PROJECT":  return { ...state, currentProjectId: action.payload, graphStats: null, selection: null, messages: [], runs: [], stageState: {}, tasks: [] };
     case "RESTORE_CONVERSATION": {
       const byId = new Map<string, ChatMessage>();
       for (const message of [...action.payload, ...state.messages]) {
@@ -137,8 +139,7 @@ function reducer(state: AppState, action: Action): AppState {
     case "SET_ACTIVE_RUN": return { ...state, activeRunId: action.payload };
     case "SET_ELAPSED":   return { ...state, elapsedMs: action.payload };
     case "SET_RUNS":      return { ...state, runs: action.payload };
-    case "SET_TRACE_NODE": return { ...state, traceNodeId: action.payload };
-    case "SET_SIDEBAR_TAB": return { ...state, sidebarTab: action.payload };
+    case "SET_SELECTION": return { ...state, selection: action.payload };
     default:              return state;
   }
 }

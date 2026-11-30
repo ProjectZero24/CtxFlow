@@ -488,6 +488,13 @@ class CrossSearchRequest(BaseModel):
     limit: int = Field(10, ge=1, le=50)
 
 
+class CoordinatorStartRequest(BaseModel):
+    max_steps: int = Field(8, ge=1, le=25)
+    max_minutes: int = Field(30, ge=1, le=120)
+    max_research_runs: int = Field(2, ge=0, le=5)
+    selector: Optional[str] = Field(None, pattern="^(laya|rules)$")
+
+
 class RunStartRequest(BaseModel):
     query: str = Field(..., min_length=1)
     project_id: str = Field("default")

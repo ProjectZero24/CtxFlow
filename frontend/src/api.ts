@@ -8,6 +8,10 @@ import type {
   ChartRecord,
   ClaimDetail,
   ClaimList,
+  CoordinatorBudgets,
+  CoordinatorPreview,
+  CoordinatorSelector,
+  CoordinatorSession,
   CrossSearchResult,
   DatasetManifest,
   DatasetVersion,
@@ -107,6 +111,28 @@ export const api = {
     exportUrl: (project_id: string) => `/api/projects/${q(project_id)}/export`,
     importArchive: (form: FormData) =>
       request<{ project_id: string; files: number; runs: number }>("/api/projects/import", { method: "POST", body: form }),
+  },
+
+  coordinator: {
+    next: (project_id: string, selector?: CoordinatorSelector) =>
+      request<CoordinatorPreview>(
+        `/api/projects/${q(project_id)}/coordinator/next` + (selector ? `?selector=${selector}` : ""),
+        { cache: "no-store" }
+      ),
+    start: (project_id: string, data: Partial<CoordinatorBudgets> & { selector?: CoordinatorSelector }) =>
+      post<CoordinatorSession>(`/api/projects/${q(project_id)}/coordinator/sessions`, data),
+    list: (project_id: string, limit = 20) =>
+      request<{ sessions: CoordinatorSession[] }>(
+        `/api/projects/${q(project_id)}/coordinator/sessions?limit=${limit}`,
+        { cache: "no-store" }
+      ).then((d) => d.sessions),
+    get: (project_id: string, session_id: string) =>
+      request<CoordinatorSession>(
+        `/api/projects/${q(project_id)}/coordinator/sessions/${q(session_id)}`,
+        { cache: "no-store" }
+      ),
+    stop: (project_id: string, session_id: string) =>
+      post<CoordinatorSession>(`/api/projects/${q(project_id)}/coordinator/sessions/${q(session_id)}/stop`, {}),
   },
 
   claims: {

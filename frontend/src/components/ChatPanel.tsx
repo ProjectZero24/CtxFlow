@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { ArrowUp } from "lucide-react";
 import { useAppState, useDispatch } from "../store/AppContext";
 import { WORKFLOW_STAGES } from "../types";
 import type { ChatMessage, StageStatus } from "../types";
@@ -114,10 +115,6 @@ function SourceList({ sources }: { sources: NonNullable<ChatMessage["sources"]> 
 function CitationChip({ nodeId, onTrace, hint }: { nodeId: string; onTrace: (id: string) => void; hint?: string }) {
   return (
     <button className="citation-chip" onClick={() => onTrace(nodeId)} title={hint ? `${nodeId}\n${hint}` : nodeId}>
-      <svg viewBox="0 0 16 16" fill="currentColor" style={{ width: 10, height: 10 }}>
-        <path d="M4 4h4v1H5v6h6V8h1v4H4V4z" />
-        <path d="M8 4h4v4h-1V5.7L7.4 9.3l-.7-.7L10.3 5H8V4z" />
-      </svg>
       {nodeId.slice(0, 10)}…
     </button>
   );
@@ -125,9 +122,9 @@ function CitationChip({ nodeId, onTrace, hint }: { nodeId: string; onTrace: (id:
 
 function VerdictBadge({ verdict }: { verdict: string }) {
   const labels: Record<string, string> = {
-    VERIFIED: "✓ Verified",
-    WARNINGS_FOUND: "⚠ Warnings",
-    INSUFFICIENT_EVIDENCE: "? Insufficient evidence",
+    VERIFIED: "Verified",
+    WARNINGS_FOUND: "Warnings found",
+    INSUFFICIENT_EVIDENCE: "Insufficient evidence",
   };
   return (
     <span className={`verdict-badge verdict-${verdict}`}>
@@ -146,7 +143,7 @@ function ModelStatusBadge({ status }: { status: string }) {
   };
   const tone = status === "ok" ? "ok" : status === "error" || status === "invalid_output" ? "error" : "partial";
   return (
-    <span className={`status-pill status-${tone}`} title={`model_status: ${status}`} style={{ marginLeft: 6 }}>
+    <span className={`status-pill status-${tone}`} title={`model_status: ${status}`}>
       {labels[status] ?? status}
     </span>
   );
@@ -295,9 +292,7 @@ function Composer() {
         {busy ? (
           <span className="spinner" aria-label="Sending" />
         ) : (
-          <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden>
-            <path d="M10.894 2.553a1 1 0 00-1.788 0l-7 14a1 1 0 001.169 1.409l5-1.429A1 1 0 009 15.571V11a1 1 0 112 0v4.571a1 1 0 00.725.962l5 1.428a1 1 0 001.17-1.408l-7-14z" />
-          </svg>
+          <ArrowUp aria-hidden />
         )}
         <span>{busy ? "Running…" : "Send"}</span>
       </button>
@@ -318,7 +313,7 @@ export function ChatPanel() {
   }, [state.messages]);
 
   const onTrace = (nodeId: string) => {
-    dispatch({ type: "SET_TRACE_NODE", payload: nodeId });
+    dispatch({ type: "SET_SELECTION", payload: { kind: "node", id: nodeId } });
   };
 
   return (
@@ -329,14 +324,8 @@ export function ChatPanel() {
       <div className="messages" role="log" aria-live="polite" aria-label="Research conversation">
         {state.messages.length === 0 && (
           <div className="welcome">
-            <div className="welcome-icon" aria-hidden>
-              <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth={1.5}>
-                <circle cx="24" cy="24" r="20" />
-                <path d="M16 24h16M24 16l8 8-8 8" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </div>
-            <h1>ResearchOS</h1>
-            <p>Groq-powered multi-agent research. Load the demo corpus, then ask a question below.</p>
+            <h1>Ask the project</h1>
+            <p>Answers cite the claims and sources in this project. Select a citation to inspect its provenance.</p>
             <div className="welcome-examples">
               {[
                 "Is cache-aware context selection still supported?",

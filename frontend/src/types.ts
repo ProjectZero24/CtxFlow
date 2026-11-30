@@ -31,6 +31,72 @@ export interface ActivityEntry {
   data: Record<string, unknown>;
 }
 
+export type CoordinatorSelector = "laya" | "rules";
+
+export interface CoordinatorCandidate {
+  key: string;
+  action: string;
+  kind: "auto" | "human" | "done";
+  tool: string | null;
+  rationale: string;
+  view: string | null;
+}
+
+export interface CoordinatorSelection {
+  selector: string;
+  fallback_reason: string | null;
+  confidence: number | null;
+  stop: boolean;
+  chosen: string;
+  candidates: string[];
+}
+
+export interface CoordinatorPreview {
+  project_id: string;
+  selector: CoordinatorSelector;
+  next: CoordinatorCandidate;
+  selection: CoordinatorSelection;
+  candidates: CoordinatorCandidate[];
+  snapshot: Record<string, unknown>;
+}
+
+export interface CoordinatorBudgets {
+  max_steps: number;
+  max_minutes: number;
+  max_research_runs: number;
+}
+
+export interface CoordinatorStep {
+  n: number;
+  key: string;
+  action: string;
+  tool: string | null;
+  args: Record<string, unknown>;
+  rationale: string;
+  selection: CoordinatorSelection;
+  status: "completed" | "failed";
+  error: string | null;
+  result: Record<string, unknown> | null;
+  started_at: number;
+  duration_ms: number;
+  digest_before: string;
+  digest_after: string;
+}
+
+export interface CoordinatorSession {
+  session_id: string;
+  project_id: string;
+  status: "running" | "done" | "waiting_human" | "stopped" | "failed" | "no_progress" | "budget_exhausted" | "interrupted";
+  stop_reason: string | null;
+  selector: CoordinatorSelector;
+  budgets: CoordinatorBudgets;
+  started_at: number;
+  ended_at: number | null;
+  steps: CoordinatorStep[];
+  needs: { kind: string; message: string; view: string | null } | null;
+  error: string | null;
+}
+
 export interface ProjectOverview {
   project: ProjectMeta;
   counts: Record<string, number>;
