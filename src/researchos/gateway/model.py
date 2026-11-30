@@ -30,7 +30,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +71,28 @@ class ModelCallError(ModelGatewayError):
         super().__init__(message)
         self.attempts = attempts
         self.last_error = last_error
+
+
+class ModelRequestTooLargeError(ModelCallError):
+    """The provider rejected a request as larger than it accepts.
+
+    ``limit_tokens`` and ``requested_tokens`` are parsed from the provider
+    message when it states them (for example Groq's tokens-per-minute 413:
+    "Limit 8000, Requested 10964"), so callers can shrink the prompt to fit.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        attempts: int = 0,
+        last_error: Optional[BaseException] = None,
+        limit_tokens: Optional[int] = None,
+        requested_tokens: Optional[int] = None,
+    ) -> None:
+        super().__init__(message, attempts=attempts, last_error=last_error)
+        self.limit_tokens = limit_tokens
+        self.requested_tokens = requested_tokens
 
 
 class ModelResponseError(ModelGatewayError):
@@ -186,6 +208,14 @@ _MAX_RETRIES = 10
 # from parking the whole run: never sleep longer than this, per attempt.
 _MAX_RETRY_DELAY_S = 30.0
 
+# Pacing under a tokens-per-minute limit: the provider's rolling window, the
+# longest a single call waits for room in it, the share of a per-request limit
+# kept free for tokenizer drift, and the smallest completion worth requesting.
+_RATE_WINDOW_S = 60.0
+_MAX_PACING_WAIT_S = 60.0
+_REQUEST_LIMIT_MARGIN = 0.05
+MIN_COMPLETION_TOKENS = 256
+
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -210,6 +240,9 @@ class ModelConfig:
     # Total model context window (prompt + completion) in tokens; 0 = use the
     # known window for ``model_id``.
     context_window: int = 0
+    # Provider tokens-per-minute allowance; 0 = unknown (learned from the
+    # provider's rate-limit errors instead).
+    tokens_per_minute: int = 0
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDER_PRESETS:
@@ -240,6 +273,8 @@ class ModelConfig:
                 "RESEARCHOS_MODEL_CONTEXT_WINDOW must be larger than "
                 "RESEARCHOS_MODEL_MAX_TOKENS"
             )
+        if self.tokens_per_minute < 0:
+            raise ModelConfigError("RESEARCHOS_MODEL_TPM must be >= 0")
 
     @property
     def resolved_context_window(self) -> int:
@@ -323,6 +358,11 @@ def load_model_config(env: Optional[Mapping[str, str]] = None) -> ModelConfig:
         provider serves a different size (for example Ollama's ``num_ctx``).
     ``RESEARCHOS_MAX_RETRIES``
         Retries after the first attempt; default ``2``.
+    ``RESEARCHOS_MODEL_TPM``
+        The provider's tokens-per-minute allowance (for example ``8000`` on
+        Groq's free tier). Calls are paced to it and prompts sized to fit one
+        request under it. Unset, the gateway learns it from the provider's
+        first rate-limit or request-too-large error.
     ``RESEARCHOS_MODEL_BASE_URL`` / ``RESEARCHOS_MODEL_API_KEY``
         Optional escape hatches for self-hosted or proxied endpoints.
     """
@@ -378,9 +418,56 @@ def load_model_config(env: Optional[Mapping[str, str]] = None) -> ModelConfig:
             0,
             "RESEARCHOS_MODEL_CONTEXT_WINDOW",
         ),
+        tokens_per_minute=_parse_int(
+            values.get("RESEARCHOS_MODEL_TPM"),
+            0,
+            "RESEARCHOS_MODEL_TPM",
+        ),
         json_object=preset.json_object,
         json_schema=preset.json_schema,
     )
+
+
+# Settings that describe the primary endpoint only; a fallback provider uses
+# its own preset URL, API-key variable and known context window.
+_PRIMARY_ONLY_SETTINGS = (
+    "RESEARCHOS_MODEL_ID",
+    "RESEARCHOS_MODEL_BASE_URL",
+    "RESEARCHOS_MODEL_API_KEY",
+    "RESEARCHOS_MODEL_CONTEXT_WINDOW",
+    "RESEARCHOS_MODEL_TPM",
+)
+
+
+def load_fallback_configs(env: Optional[Mapping[str, str]] = None) -> Tuple[ModelConfig, ...]:
+    """Resolve ``RESEARCHOS_MODEL_FALLBACKS`` into ordered fallback configs.
+
+    The value is a comma-separated list of ``provider`` or ``provider:model``
+    entries, for example ``openrouter:openai/gpt-oss-20b,ollama:qwen3:8b``.
+    Each fallback uses its provider preset's endpoint and API-key variable.
+    Fallbacks are opt-in because they send the same prompt to another vendor.
+    """
+
+    values = _read_env(env)
+    raw = str(values.get("RESEARCHOS_MODEL_FALLBACKS") or "").strip()
+    if not raw:
+        return ()
+    shared = {k: v for k, v in values.items() if k not in _PRIMARY_ONLY_SETTINGS}
+    configs: List[ModelConfig] = []
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        provider, _, model_id = entry.partition(":")
+        overrides = dict(shared)
+        overrides["RESEARCHOS_MODEL_PROVIDER"] = provider.strip()
+        if model_id.strip():
+            overrides["RESEARCHOS_MODEL_ID"] = model_id.strip()
+        try:
+            configs.append(load_model_config(overrides))
+        except ModelConfigError as exc:
+            raise ModelConfigError(f"RESEARCHOS_MODEL_FALLBACKS entry {entry!r}: {exc}") from exc
+    return tuple(configs)
 
 
 # ---------------------------------------------------------------------------
@@ -409,6 +496,20 @@ class _Stats:
             "estimated_calls": self.estimated_calls,
             "latency_ms": round(self.latency_ms, 3),
         }
+
+
+def _accumulate(total: _Stats, part: _Stats) -> None:
+    for name in (
+        "calls",
+        "failures",
+        "retries",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "estimated_calls",
+        "latency_ms",
+    ):
+        setattr(total, name, getattr(total, name) + getattr(part, name))
 
 
 def estimate_tokens(text: str) -> int:
@@ -470,6 +571,13 @@ def _parse_json(text: str) -> Any:
         return json.loads(stripped[start : end + 1])
 
 
+def _status_code(exc: BaseException) -> Any:
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = _get_attr_or_key(getattr(exc, "response", None), "status_code")
+    return status
+
+
 def _is_retryable(exc: BaseException) -> bool:
     """Classify provider errors without importing the SDK."""
 
@@ -479,9 +587,7 @@ def _is_retryable(exc: BaseException) -> bool:
         # Empty/obstructed completions are worth one more attempt.
         return True
 
-    status = getattr(exc, "status_code", None)
-    if status is None:
-        status = _get_attr_or_key(getattr(exc, "response", None), "status_code")
+    status = _status_code(exc)
     if isinstance(status, int):
         return status in _RETRYABLE_STATUS or status >= 500
 
@@ -501,12 +607,44 @@ def _is_retryable(exc: BaseException) -> bool:
 def _is_auth_error(exc: BaseException) -> bool:
     """True for a bad/missing API key (HTTP 401), which will not self-heal."""
 
-    status = getattr(exc, "status_code", None)
-    if status is None:
-        status = _get_attr_or_key(getattr(exc, "response", None), "status_code")
-    if status == 401:
+    if _status_code(exc) == 401:
         return True
     return "authentication" in type(exc).__name__.lower()
+
+
+_LIMIT_TOKENS_RE = re.compile(r"\blimit\D{0,3}(\d[\d,]*)", re.IGNORECASE)
+_REQUESTED_TOKENS_RE = re.compile(r"\brequested\D{0,3}(\d[\d,]*)", re.IGNORECASE)
+_TOO_LARGE_MARKERS = ("request too large", "reduce your message size", "request_too_large")
+
+
+def _token_count_in(pattern: "re.Pattern[str]", message: str) -> Optional[int]:
+    match = pattern.search(message)
+    if not match:
+        return None
+    value = int(match.group(1).replace(",", ""))
+    return value if value > 0 else None
+
+
+def _is_request_too_large(exc: BaseException) -> bool:
+    """True when the provider rejected the request size (HTTP 413)."""
+
+    if _status_code(exc) == 413:
+        return True
+    message = str(exc).lower()
+    return any(marker in message for marker in _TOO_LARGE_MARKERS)
+
+
+def _tokens_per_minute_limit(exc: BaseException) -> Optional[int]:
+    """The TPM allowance a rate-limit or 413 message states, if any.
+
+    Groq reports both as "... on tokens per minute (TPM): Limit 8000, ...".
+    """
+
+    message = str(exc)
+    lowered = message.lower()
+    if "tokens per minute" not in lowered and "(tpm)" not in lowered:
+        return None
+    return _token_count_in(_LIMIT_TOKENS_RE, message)
 
 
 _RETRY_AFTER_SECONDS_RE = re.compile(
@@ -568,6 +706,9 @@ class ModelGateway:
         Backoff function; defaults to :func:`time.sleep`. Tests pass a no-op.
     clock : callable, optional
         Monotonic clock; defaults to :func:`time.monotonic`.
+    fallbacks : sequence of ModelGateway, optional
+        Gateways tried in order when this one fails a call (after its own
+        retries). Streams fail over only before the first answer text.
     """
 
     def __init__(
@@ -577,8 +718,10 @@ class ModelGateway:
         client: Any = None,
         sleep: Any = None,
         clock: Any = None,
+        fallbacks: Sequence["ModelGateway"] = (),
     ) -> None:
         self.config = config
+        self.fallbacks: Tuple["ModelGateway", ...] = tuple(fallbacks)
         self._client = client
         self._sleep = sleep or time.sleep
         self._clock = clock or time.monotonic
@@ -589,6 +732,10 @@ class ModelGateway:
         # Set after an authentication failure: retrying an invalid key on every
         # claim/tag/synthesis call would make ingestion crawl and spam the log.
         self._unavailable_reason: Optional[str] = None
+        # TPM allowance reported by the provider's own rate-limit errors, and
+        # the rolling one-minute ledger of [timestamp, tokens] reservations.
+        self._learned_tpm: Optional[int] = None
+        self._window: List[List[float]] = []
 
     # -- provider ---------------------------------------------------------
 
@@ -651,6 +798,137 @@ class ModelGateway:
                 stats.failures += 1
                 stats.latency_ms += latency_ms
 
+    # -- token-rate limits ------------------------------------------------
+
+    @property
+    def tokens_per_minute(self) -> Optional[int]:
+        """The provider's TPM allowance: configured, or learned from its errors."""
+
+        known = [value for value in (self.config.tokens_per_minute, self._learned_tpm) if value]
+        return min(known) if known else None
+
+    @property
+    def request_token_limit(self) -> Optional[int]:
+        """Largest single request (prompt + completion) the provider will accept.
+
+        A request larger than the per-minute allowance is rejected outright
+        (HTTP 413), so the TPM limit also bounds one request.
+        """
+
+        return self.tokens_per_minute
+
+    def _learn_limits(self, exc: BaseException) -> None:
+        limit = _tokens_per_minute_limit(exc)
+        if not limit:
+            return
+        with self._lock:
+            if self._learned_tpm is None or limit < self._learned_tpm:
+                self._learned_tpm = limit
+                logger.info(
+                    "Model %s/%s allows %d tokens per minute; pacing and sizing to it",
+                    self.config.provider,
+                    self.config.model_id,
+                    limit,
+                )
+
+    def _completion_limit(self, prompt_tokens: int, requested: int) -> int:
+        """Shrink the completion reserve so prompt + completion fit one request."""
+
+        limit = self.request_token_limit
+        if not limit:
+            return requested
+        room = int(limit * (1 - _REQUEST_LIMIT_MARGIN)) - prompt_tokens
+        return max(MIN_COMPLETION_TOKENS, min(requested, room))
+
+    def _reserve(self, tokens: int) -> Optional[List[float]]:
+        """Wait until ``tokens`` fit the rolling TPM window, then reserve them.
+
+        Waits at most :data:`_MAX_PACING_WAIT_S`; after that the call goes
+        ahead and the provider's own rate-limit retry takes over.
+        """
+
+        tpm = self.tokens_per_minute
+        if not tpm:
+            return None
+        waited = 0.0
+        while True:
+            with self._lock:
+                now = self._clock()
+                self._window = [e for e in self._window if e[0] > now - _RATE_WINDOW_S]
+                used = sum(e[1] for e in self._window)
+                if not self._window or used + tokens <= tpm or waited >= _MAX_PACING_WAIT_S:
+                    entry = [now, float(tokens)]
+                    self._window.append(entry)
+                    return entry
+                delay = self._window[0][0] + _RATE_WINDOW_S - now
+            delay = max(0.05, min(delay, _MAX_PACING_WAIT_S - waited))
+            logger.info(
+                "Pacing model call to %s/%s for %.1fs (%d of %d tokens/min in use)",
+                self.config.provider,
+                self.config.model_id,
+                delay,
+                used,
+                tpm,
+            )
+            self._sleep(delay)
+            waited += delay
+
+    def _settle(self, entry: Optional[List[float]], tokens: int) -> None:
+        """Replace a reservation with the tokens the call really used."""
+
+        if entry is not None:
+            with self._lock:
+                entry[1] = float(max(0, tokens))
+
+    def _call_error(self, exc: BaseException, attempts: int, kind: str) -> ModelCallError:
+        if _is_request_too_large(exc):
+            message = str(exc)
+            limit = _token_count_in(_LIMIT_TOKENS_RE, message)
+            requested = _token_count_in(_REQUESTED_TOKENS_RE, message)
+            detail = (
+                f"requested {requested:,} tokens, limit {limit:,}"
+                if limit and requested
+                else "the provider rejected the request size"
+            )
+            return ModelRequestTooLargeError(
+                f"model request too large for {self.config.provider}/"
+                f"{self.config.model_id} ({detail})",
+                attempts=attempts,
+                last_error=exc,
+                limit_tokens=limit,
+                requested_tokens=requested,
+            )
+        return ModelCallError(
+            f"model {kind} failed after {attempts} attempt(s): {exc}",
+            attempts=attempts,
+            last_error=exc,
+        )
+
+    # -- fallbacks ----------------------------------------------------------
+
+    def _with_fallbacks(self, error: ModelCallError, call: Callable[["ModelGateway"], Any]) -> Any:
+        """Retry a failed call on each fallback gateway; re-raise ``error`` if all fail."""
+
+        for gateway in self.fallbacks:
+            logger.warning(
+                "Model %s/%s failed (%s); falling back to %s/%s",
+                self.config.provider,
+                self.config.model_id,
+                error,
+                gateway.config.provider,
+                gateway.config.model_id,
+            )
+            try:
+                return call(gateway)
+            except ModelCallError as exc:
+                logger.warning(
+                    "Fallback model %s/%s failed: %s",
+                    gateway.config.provider,
+                    gateway.config.model_id,
+                    exc,
+                )
+        raise error
+
     # -- completion -------------------------------------------------------
 
     def complete(
@@ -665,8 +943,41 @@ class ModelGateway:
         """Return the model's text completion for *prompt*.
 
         Retries transient provider failures up to ``config.max_retries``
-        times. Exhausted or non-retryable failures raise :class:`ModelCallError`.
+        times, then tries each fallback gateway. Exhausted or non-retryable
+        failures raise :class:`ModelCallError` (or
+        :class:`ModelRequestTooLargeError` when the request was too large).
         """
+
+        try:
+            return self._complete_once(
+                prompt,
+                system=system,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                response_format=response_format,
+            )
+        except ModelCallError as exc:
+            return self._with_fallbacks(
+                exc,
+                lambda gateway: gateway.complete(
+                    prompt,
+                    system=system,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    response_format=response_format,
+                ),
+            )
+
+    def _complete_once(
+        self,
+        prompt: str,
+        *,
+        system: str = "",
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """One provider's completion, with retries but without fallbacks."""
 
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("prompt must be a non-empty string")
@@ -688,6 +999,8 @@ class ModelGateway:
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
+        estimated_prompt = estimate_tokens("\n".join(m["content"] for m in messages))
+        token_limit = self._completion_limit(estimated_prompt, token_limit)
 
         kwargs: Dict[str, Any] = {
             "model": self.config.model_id,
@@ -698,6 +1011,7 @@ class ModelGateway:
         if response_format is not None:
             kwargs["response_format"] = response_format
 
+        reservation = self._reserve(estimated_prompt + token_limit)
         started = self._clock()
         attempts = 0
         last_error: Optional[BaseException] = None
@@ -709,18 +1023,16 @@ class ModelGateway:
                 content = _response_content(response)
             except Exception as exc:
                 last_error = exc
+                self._learn_limits(exc)
                 if attempt >= self.config.max_retries or not _is_retryable(exc):
                     latency_ms = (self._clock() - started) * 1000.0
                     self._record_failure(latency_ms)
+                    self._settle(reservation, 0)
                     if _is_auth_error(exc):
                         self._unavailable_reason = (
                             str(exc).strip() or type(exc).__name__
                         )
-                    raise ModelCallError(
-                        f"model call failed after {attempts} attempt(s): {exc}",
-                        attempts=attempts,
-                        last_error=exc,
-                    ) from exc
+                    raise self._call_error(exc, attempts, "call") from exc
 
                 self._record_retry()
                 delay = _retry_delay(exc, attempt)
@@ -767,6 +1079,7 @@ class ModelGateway:
                 )
 
             latency_ms = (self._clock() - started) * 1000.0
+            self._settle(reservation, total_tokens)
             self._record_success(
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
@@ -785,9 +1098,16 @@ class ModelGateway:
 
     @property
     def context_window(self) -> int:
-        """Total tokens (prompt + completion) the configured model accepts."""
+        """Total tokens (prompt + completion) every model in the chain accepts.
 
-        return self.config.resolved_context_window
+        The prompt is built once and may be sent to a fallback, so it is sized
+        for the smallest window (Ollama, for one, silently truncates instead
+        of rejecting an oversized prompt).
+        """
+
+        return min(
+            gateway.config.resolved_context_window for gateway in (self, *self.fallbacks)
+        )
 
     def stream(
         self,
@@ -804,8 +1124,59 @@ class ModelGateway:
         alongside the answer. Transient failures are retried only before the
         first chunk arrives; a failure mid-stream raises
         :class:`ModelCallError` so the caller can keep or discard the partial
-        text explicitly.
+        text explicitly. A failure before any answer text arrives falls over to
+        the next fallback gateway.
         """
+
+        answered = False
+        try:
+            for kind, text in self._stream_once(
+                prompt, system=system, max_tokens=max_tokens, temperature=temperature
+            ):
+                answered = answered or kind == "content"
+                yield kind, text
+            return
+        except ModelCallError as exc:
+            if answered or not self.fallbacks:
+                raise
+            error = exc
+        for gateway in self.fallbacks:
+            logger.warning(
+                "Model stream from %s/%s failed (%s); falling back to %s/%s",
+                self.config.provider,
+                self.config.model_id,
+                error,
+                gateway.config.provider,
+                gateway.config.model_id,
+            )
+            answered = False
+            try:
+                for kind, text in gateway.stream(
+                    prompt, system=system, max_tokens=max_tokens, temperature=temperature
+                ):
+                    answered = answered or kind == "content"
+                    yield kind, text
+                return
+            except ModelCallError as exc:
+                if answered:
+                    raise
+                logger.warning(
+                    "Fallback stream from %s/%s failed: %s",
+                    gateway.config.provider,
+                    gateway.config.model_id,
+                    exc,
+                )
+        raise error
+
+    def _stream_once(
+        self,
+        prompt: str,
+        *,
+        system: str = "",
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+    ) -> Iterator[Tuple[str, str]]:
+        """One provider's stream, with pre-stream retries but without fallbacks."""
 
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("prompt must be a non-empty string")
@@ -824,6 +1195,8 @@ class ModelGateway:
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
+        estimated_prompt = estimate_tokens("\n".join(m["content"] for m in messages))
+        token_limit = self._completion_limit(estimated_prompt, token_limit)
         kwargs: Dict[str, Any] = {
             "model": self.config.model_id,
             "messages": messages,
@@ -832,6 +1205,7 @@ class ModelGateway:
             "stream": True,
         }
 
+        reservation = self._reserve(estimated_prompt + token_limit)
         started = self._clock()
         response: Any = None
         for attempt in range(self.config.max_retries + 1):
@@ -839,15 +1213,13 @@ class ModelGateway:
                 response = client.chat.completions.create(**kwargs)
                 break
             except Exception as exc:
+                self._learn_limits(exc)
                 if attempt >= self.config.max_retries or not _is_retryable(exc):
                     self._record_failure((self._clock() - started) * 1000.0)
+                    self._settle(reservation, 0)
                     if _is_auth_error(exc):
                         self._unavailable_reason = str(exc).strip() or type(exc).__name__
-                    raise ModelCallError(
-                        f"model stream failed after {attempt + 1} attempt(s): {exc}",
-                        attempts=attempt + 1,
-                        last_error=exc,
-                    ) from exc
+                    raise self._call_error(exc, attempt + 1, "stream") from exc
                 self._record_retry()
                 self._sleep(_retry_delay(exc, attempt))
 
@@ -870,6 +1242,7 @@ class ModelGateway:
                     content_parts.append(text)
                     yield "content", text
         except Exception as exc:
+            self._learn_limits(exc)
             self._record_failure((self._clock() - started) * 1000.0)
             raise ModelCallError(
                 f"model stream interrupted: {exc}", attempts=1, last_error=exc
@@ -886,10 +1259,12 @@ class ModelGateway:
         completion_tokens = (
             int(raw_completion) if raw_completion is not None else estimate_tokens(content)
         )
+        total_tokens = int(raw_total) if raw_total is not None else prompt_tokens + completion_tokens
+        self._settle(reservation, total_tokens)
         self._record_success(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            total_tokens=int(raw_total) if raw_total is not None else prompt_tokens + completion_tokens,
+            total_tokens=total_tokens,
             estimated=raw_prompt is None or raw_completion is None,
             latency_ms=(self._clock() - started) * 1000.0,
         )
@@ -912,8 +1287,30 @@ class ModelGateway:
         Uses provider-side JSON mode when the preset supports it, then falls
         back to parsing plus a single repair call. Schema validation is left
         to the caller; ``schema`` is only used for provider-side enforcement.
+        A provider failure falls over to the next fallback gateway, which
+        applies its own JSON-mode capabilities.
         """
 
+        try:
+            return self._complete_json_once(
+                prompt, system=system, schema=schema, max_tokens=max_tokens
+            )
+        except ModelCallError as exc:
+            return self._with_fallbacks(
+                exc,
+                lambda gateway: gateway.complete_json(
+                    prompt, system=system, schema=schema, max_tokens=max_tokens
+                ),
+            )
+
+    def _complete_json_once(
+        self,
+        prompt: str,
+        *,
+        system: str = "",
+        schema: Optional[Dict[str, Any]] = None,
+        max_tokens: Optional[int] = None,
+    ) -> Any:
         response_format: Optional[Dict[str, Any]] = None
         if schema is not None and self.config.json_schema:
             response_format = {
@@ -927,7 +1324,7 @@ class ModelGateway:
         elif self.config.json_object:
             response_format = {"type": "json_object"}
 
-        raw = self.complete(
+        raw = self._complete_once(
             prompt,
             system=system,
             max_tokens=max_tokens,
@@ -940,7 +1337,7 @@ class ModelGateway:
                 "The following text was supposed to be JSON but is not valid. "
                 "Return only the corrected JSON value.\n\n" + raw
             )
-            repaired = self.complete(
+            repaired = self._complete_once(
                 repair_prompt,
                 system=_JSON_REPAIR_SYSTEM,
                 max_tokens=max_tokens,
@@ -956,16 +1353,23 @@ class ModelGateway:
     # -- observability ----------------------------------------------------
 
     def usage(self) -> Dict[str, Any]:
-        """Return cumulative gateway usage (tokens, latency, failures)."""
+        """Return cumulative usage (tokens, latency, failures), fallbacks included."""
 
-        with self._lock:
-            return self._stats.as_dict()
+        totals = _Stats()
+        for gateway in (self, *self.fallbacks):
+            with gateway._lock:
+                _accumulate(totals, gateway._stats)
+        return totals.as_dict()
 
     def usage_by_model(self) -> Dict[str, Dict[str, Any]]:
-        """Return cumulative usage keyed by model id."""
+        """Return cumulative usage keyed by model id, fallbacks included."""
 
-        with self._lock:
-            return {model: stats.as_dict() for model, stats in self._by_model.items()}
+        merged: Dict[str, _Stats] = {}
+        for gateway in (self, *self.fallbacks):
+            with gateway._lock:
+                for model, stats in gateway._by_model.items():
+                    _accumulate(merged.setdefault(model, _Stats()), stats)
+        return {model: stats.as_dict() for model, stats in merged.items()}
 
     def reset_usage(self) -> None:
         """Clear all counters (useful between benchmark runs)."""
@@ -973,10 +1377,14 @@ class ModelGateway:
         with self._lock:
             self._stats = _Stats()
             self._by_model.clear()
+        for gateway in self.fallbacks:
+            gateway.reset_usage()
 
     def close(self) -> None:
-        """Close the underlying client, if any."""
+        """Close the underlying clients, if any."""
 
+        for gateway in self.fallbacks:
+            gateway.close()
         with self._lock:
             if self._closed:
                 return
@@ -1004,4 +1412,5 @@ def create_model_gateway(
 
     if not model_enabled(env):
         return None
-    return ModelGateway(load_model_config(env))
+    fallbacks = tuple(ModelGateway(cfg) for cfg in load_fallback_configs(env))
+    return ModelGateway(load_model_config(env), fallbacks=fallbacks)

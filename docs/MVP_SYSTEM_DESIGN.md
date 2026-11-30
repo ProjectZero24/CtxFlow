@@ -294,9 +294,16 @@ plan -> retrieve -> read -> memory -> pack -> synthesize -> verify -> persist
    memory within its allocated token budget. Record selector, IDs, usage, and
    degraded status. Keep memory non-citable.
 6. Pack source evidence and optional memory as distinct context classes. Reserve
-   output tokens and enforce the total configured budget.
+   output tokens and enforce the total configured budget. The budget is the
+   smaller of the model's context window and the provider's per-request limit
+   (its tokens-per-minute allowance on rate-limited tiers, configured or
+   learned from the provider's errors); memory and subagent findings are
+   trimmed to their allocated shares.
 7. Generate a structured response through System 2 or the deterministic
-   evidence path.
+   evidence path. If the provider rejects the prompt as too large, repack the
+   evidence into a smaller budget and retry once, recording a
+   `context_reduced` alert; if that also fails, use the deterministic path and
+   mark the run degraded.
 8. Verify every citation against the supplied evidence. Permit at most the
    documented bounded repair path; never loop indefinitely.
 9. Persist the final run and trace. Return consistent result and SSE event
@@ -517,7 +524,9 @@ adapters must expose the same domain contract where both are supported.
    storage paths. Downloads validate project ownership.
 6. **Model/provider data:** model calls are disabled by default as documented
    in the README. Enabling a provider is explicit; record provider/model
-   metadata and avoid logging credentials or unnecessary source text.
+   metadata and avoid logging credentials or unnecessary source text. Fallback
+   providers (`RESEARCHOS_MODEL_FALLBACKS`) are also explicit, because a
+   failover sends the same prompt and evidence to another vendor.
 7. **Memory control:** durable memory remains opt-in, scoped, inspectable, and
    subject to the configured lifecycle. Cross-project memory is never implicit.
 8. **Auditability:** record consequential mutations, report builds, analysis

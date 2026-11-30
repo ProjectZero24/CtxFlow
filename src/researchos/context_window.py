@@ -25,6 +25,9 @@ from researchos.gateway.model import (
 # System prompt, allowed-ID list, section headers and untrusted-content markers.
 PROMPT_SCAFFOLD_TOKENS = 1_024
 SAFETY_MARGIN = 0.03
+# A request over the provider's per-request/TPM limit is rejected outright, so
+# it keeps a wider margin for tokenizer drift than the context window does.
+REQUEST_LIMIT_MARGIN = 0.10
 MIN_INPUT_TOKENS = 256
 
 SECTIONS = ("conversation", "memory", "evidence", "findings")
@@ -68,6 +71,36 @@ def _env_int(env: Mapping[str, str], name: str) -> Optional[int]:
     return value if value > 0 else None
 
 
+def fit_request_limit(limit: int, max_output_tokens: int) -> int:
+    """Input tokens that fit one request of ``limit`` tokens (prompt + reply)."""
+
+    margin = int(math.ceil(limit * REQUEST_LIMIT_MARGIN))
+    return limit - max_output_tokens - PROMPT_SCAFFOLD_TOKENS - margin
+
+
+def reduced_budget(current: int, limit: Optional[int], max_output_tokens: int) -> Optional[int]:
+    """A smaller input budget after the provider rejected a request as too large.
+
+    Uses the limit the provider stated when it gave one, and always shrinks by
+    at least a quarter so a second attempt is meaningfully smaller. ``None``
+    means the prompt cannot usefully shrink further.
+    """
+
+    target = int(current * 0.75) if limit else current // 2
+    if limit:
+        target = min(target, fit_request_limit(limit, max_output_tokens))
+    return target if target >= MIN_INPUT_TOKENS else None
+
+
+def output_reserve(llm: Any) -> int:
+    """Completion tokens the model is configured to reserve for its reply."""
+
+    config = getattr(llm, "config", None)
+    if config is not None and isinstance(getattr(config, "max_tokens", None), int):
+        return int(config.max_tokens)
+    return DEFAULT_MAX_OUTPUT_TOKENS
+
+
 @dataclass(frozen=True)
 class ContextProfile:
     """Token geometry of the model answering this turn."""
@@ -76,11 +109,16 @@ class ContextProfile:
     max_output_tokens: int
     source: str  # "model" | "env" | "default"
     input_cap: Optional[int] = None
+    # Largest single request the provider accepts (its TPM allowance on rate-
+    # limited tiers), when known.
+    request_limit: Optional[int] = None
 
     @property
     def usable_input_tokens(self) -> int:
         margin = int(math.ceil(self.context_window * SAFETY_MARGIN))
         usable = self.context_window - self.max_output_tokens - PROMPT_SCAFFOLD_TOKENS - margin
+        if self.request_limit:
+            usable = min(usable, fit_request_limit(self.request_limit, self.max_output_tokens))
         if self.input_cap:
             usable = min(usable, self.input_cap)
         return max(MIN_INPUT_TOKENS, usable)
@@ -91,6 +129,7 @@ class ContextProfile:
             "max_output_tokens": self.max_output_tokens,
             "usable_input_tokens": self.usable_input_tokens,
             "input_cap": self.input_cap,
+            "request_limit": self.request_limit,
             "source": self.source,
         }
 
@@ -100,23 +139,25 @@ def resolve_profile(llm: Any = None, env: Optional[Mapping[str, str]] = None) ->
 
     Without a model, ``RESEARCHOS_CONTEXT_WINDOW`` sizes the deterministic
     evidence path. ``RESEARCHOS_CONTEXT_MAX_INPUT_TOKENS`` optionally caps the
-    prompt size (cost/latency control) regardless of the window.
+    prompt size (cost/latency control) regardless of the window. A model that
+    reports a ``request_token_limit`` (a configured or learned TPM allowance)
+    caps the prompt so one request fits under it.
     """
 
     values = os.environ if env is None else env
     cap = _env_int(values, "RESEARCHOS_CONTEXT_MAX_INPUT_TOKENS")
-    output = DEFAULT_MAX_OUTPUT_TOKENS
-    config = getattr(llm, "config", None)
-    if config is not None and isinstance(getattr(config, "max_tokens", None), int):
-        output = int(config.max_tokens)
+    output = output_reserve(llm)
+    request_limit = getattr(llm, "request_token_limit", None) if llm is not None else None
+    if not isinstance(request_limit, int) or request_limit <= 0:
+        request_limit = None
 
     window = getattr(llm, "context_window", None) if llm is not None else None
     if isinstance(window, int) and window > output:
-        return ContextProfile(window, output, "model", cap)
+        return ContextProfile(window, output, "model", cap, request_limit)
     env_window = _env_int(values, "RESEARCHOS_CONTEXT_WINDOW")
     if env_window and env_window > output:
-        return ContextProfile(env_window, output, "env", cap)
-    return ContextProfile(DEFAULT_CONTEXT_WINDOW, output, "default", cap)
+        return ContextProfile(env_window, output, "env", cap, request_limit)
+    return ContextProfile(DEFAULT_CONTEXT_WINDOW, output, "default", cap, request_limit)
 
 
 def allocate(

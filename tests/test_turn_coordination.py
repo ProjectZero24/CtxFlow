@@ -9,11 +9,18 @@ from typing import Any, Dict, List
 import pytest
 
 from ctxflow import CtxFlow
-from researchos.context_window import ContextProfile, allocate, resolve_profile
+from researchos.context_window import ContextProfile, allocate, fit_request_limit, resolve_profile
 from researchos.demo import load_corpus, seed_demo_corpus
-from researchos.gateway import ModelConfig, ModelConfigError, known_context_window, load_model_config
+from researchos.gateway import (
+    ModelConfig,
+    ModelConfigError,
+    ModelRequestTooLargeError,
+    known_context_window,
+    load_model_config,
+)
 from researchos.orchestration.conversation import build_conversation_context, working_set
 from researchos.orchestration.packing import EvidenceCandidate, pack_evidence
+from researchos.orchestration.subagents import AnalystTask, run_analysts
 from researchos.orchestration.turn_router import decide_route, rule_route
 from researchos.orchestration.workflow import (
     ResearchGraph,
@@ -81,6 +88,9 @@ def test_profile_budgets_the_real_window_and_honours_cap():
     capped = resolve_profile(StreamingModel(), env={"RESEARCHOS_CONTEXT_MAX_INPUT_TOKENS": "20000"})
     assert capped.usable_input_tokens == 20_000
     assert resolve_profile(None, env={"RESEARCHOS_CONTEXT_WINDOW": "10000"}).context_window == 10_000
+    rate_limited = StreamingModel()
+    rate_limited.request_token_limit = 8_000  # e.g. a learned Groq TPM allowance
+    assert resolve_profile(rate_limited, env={}).usable_input_tokens == fit_request_limit(8_000, 2048)
 
 
 def test_allocation_redistributes_unused_share():
@@ -225,6 +235,63 @@ def test_deep_research_runs_analyst_subagents(corpus):
     assert {e["status"] for e in events if e["event"] == "agent"} >= {"started", "completed"}
     final_prompt = next(prompt for kind, prompt in model.calls if kind == "stream")
     assert "Findings from research subagents" in final_prompt
+
+
+class TooLargeOnceModel(StreamingModel):
+    """Rejects the first synthesis prompt the way Groq's TPM limit does."""
+
+    def stream(self, prompt: str, system: str = ""):
+        if not any(kind == "stream" for kind, _ in self.calls):
+            self.calls.append(("stream", prompt))
+            raise ModelRequestTooLargeError(
+                "model request too large", limit_tokens=8_000, requested_tokens=50_000
+            )
+        yield from super().stream(prompt, system)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_too_large_prompt_is_repacked_smaller_and_retried(engine, corpus):
+    model = TooLargeOnceModel()
+    result = engine(corpus, llm=model).run(QUERY, run_id="big", project_id="demo")
+
+    assert [kind for kind, _ in model.calls] == ["stream", "stream"]
+    assert result["answer"].startswith("Long-context retrieval is discussed")
+    assert result["status"] == "completed"
+    assert result["context_budget"]["total"] <= fit_request_limit(8_000, 2048)
+    assert any(alert["type"] == "context_reduced" for alert in result["alerts"])
+    assert set(result["cited_nodes"]) <= set(result["packed_node_ids"])
+
+
+def test_analyst_retries_a_too_large_prompt_with_less_evidence():
+    class Model:
+        config = SimpleNamespace(max_tokens=512)
+
+        def __init__(self) -> None:
+            self.prompts: List[str] = []
+
+        def complete_json(self, prompt: str, system: str = "") -> Any:
+            self.prompts.append(prompt)
+            if len(self.prompts) == 1:
+                raise ModelRequestTooLargeError("too large", limit_tokens=3_000)
+            allowed = prompt.rsplit("Allowed node IDs: ", 1)[-1].split(", ")
+            return {"findings": [{"statement": "Recall drops.", "node_ids": allowed[:1]}]}
+
+    candidates = [
+        EvidenceCandidate(
+            f"n{i}",
+            " ".join(f"Detail {i}-{j} about long-context retrieval sample." for j in range(150)),
+            score=0.9 - i * 0.01,
+            source_key=f"p{i}",
+        )
+        for i in range(6)
+    ]
+    model = Model()
+    task = AnalystTask("task-01", "long-context retrieval", candidates=candidates)
+
+    [finding] = run_analysts(model, QUERY, [task], 20_000, wrap=lambda text, _: text, emit=lambda _: None)
+
+    assert finding["status"] == "completed" and len(finding["findings"]) == 1
+    assert len(model.prompts) == 2 and len(model.prompts[1]) < len(model.prompts[0])
 
 
 # -- server -----------------------------------------------------------------------

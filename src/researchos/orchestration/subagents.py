@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from researchos.context_window import output_reserve, reduced_budget
+from researchos.gateway.model import ModelRequestTooLargeError
 from researchos.orchestration.packing import EvidenceCandidate, pack_evidence, render_evidence
 
 logger = logging.getLogger(__name__)
@@ -107,14 +109,34 @@ def _analyse(
             {"evidence": len(pack.items), "tokens": pack.tokens_used},
         )
     )
-    prompt = (
-        f"Overall question: {question}\nYour subtask: {task.query}\n"
-        f"Purpose: {task.purpose or 'answer the subtask'}\n\nEvidence:\n"
-        + render_evidence(pack.items, wrap)
-        + "\n\nAllowed node IDs: "
-        + ", ".join(pack.node_ids)
-    )
-    parsed = llm.complete_json(prompt, system=_ANALYST_SYSTEM)
+
+    def prompt_for(items_pack: Any) -> str:
+        return (
+            f"Overall question: {question}\nYour subtask: {task.query}\n"
+            f"Purpose: {task.purpose or 'answer the subtask'}\n\nEvidence:\n"
+            + render_evidence(items_pack.items, wrap)
+            + "\n\nAllowed node IDs: "
+            + ", ".join(items_pack.node_ids)
+        )
+
+    try:
+        parsed = llm.complete_json(prompt_for(pack), system=_ANALYST_SYSTEM)
+    except ModelRequestTooLargeError as exc:
+        smaller = reduced_budget(budget, exc.limit_tokens, output_reserve(llm))
+        if smaller is None:
+            raise
+        pack = pack_evidence(task.query, task.candidates, smaller)
+        if not pack.items:
+            raise
+        emit(
+            _event(
+                task,
+                "started",
+                f"Prompt too large for the provider; retrying with {smaller:,} evidence tokens.",
+                {"evidence": len(pack.items), "tokens": pack.tokens_used},
+            )
+        )
+        parsed = llm.complete_json(prompt_for(pack), system=_ANALYST_SYSTEM)
     result = _validate(parsed, pack.node_ids)
     emit(
         _event(

@@ -34,7 +34,14 @@ from researchos.agents.retriever import _external_search_mode
 from researchos.agents.router import QueryIntent, classify_intent
 from researchos.agents.synthesizer import SynthesizerAgent
 from researchos.claims import rejected_claim_ids
-from researchos.context_window import allocate, count_tokens, resolve_profile
+from researchos.context_window import (
+    allocate,
+    count_tokens,
+    output_reserve,
+    reduced_budget,
+    resolve_profile,
+)
+from researchos.gateway.model import ModelRequestTooLargeError
 from researchos.guardrails import (
     ALLOWED_TOOLS,
     GuardVerdict,
@@ -108,7 +115,7 @@ _SYNTHESIS_JSON_SYSTEM = (
 # Share of the run token budget reserved for durable project memory context.
 _MEMORY_BUDGET_FRACTION = 0.25
 _MEMORY_TIMEOUT_S = 10.0
-_CARRIED_ALERTS = frozenset({"memory", "model", "citation_cleanup"})
+_CARRIED_ALERTS = frozenset({"memory", "model", "citation_cleanup", "context_reduced"})
 _DEEP_RESEARCH_WALL_S = 240.0
 _THINKING_LIMIT = 6000
 
@@ -203,6 +210,7 @@ class ResearchWorkflow:
         self._executor: Optional[ResearchTaskExecutor] = None
         self._plan: Optional[ResearchPlan] = None
         self._sources: List[SourceRecord] = []
+        self._last_model_error: Optional[BaseException] = None
 
     # -- public API ------------------------------------------------------
     def run(
@@ -341,6 +349,7 @@ class ResearchWorkflow:
         self._executor = None
         self._plan = None
         self._sources = []
+        self._last_model_error = None
 
     def _initial_state(
         self,
@@ -985,35 +994,7 @@ class ResearchWorkflow:
         state["synthesis_error"] = synth_result.error or ""
 
         if capable:
-            result, allocation, tokens_used = self._pack_for_model(state, excluded | rejected)
-            packed_ids = result.node_ids
-            state["packed_node_ids"] = packed_ids
-            state["packed_evidence"] = [asdict(item) for item in result.items]
-            report = result.report()
-            state["context_budget"] = {
-                "route": route,
-                "profile": state.get("context_profile") or {},
-                "total": state["token_budget"],
-                "allocation": allocation,
-                "evidence": report,
-            }
-            state["context_usage"] = {
-                "nodes_retrieved": result.candidates,
-                "nodes_used": len(packed_ids),
-                "nodes_dropped": len(result.dropped),
-                "tokens_used": tokens_used,
-                "token_budget": state["token_budget"],
-                "context_window": (state.get("context_profile") or {}).get("context_window"),
-                "allocation": allocation,
-                "tiers": report["tiers"],
-                "selected_node_ids": packed_ids,
-                "excluded_node_ids": sorted(excluded | rejected),
-            }
-            tiers = ", ".join(f"{count} {tier}" for tier, count in report["tiers"].items()) or "none"
-            message = (
-                f"Packed {len(packed_ids)} of {result.candidates} evidence item(s) ({tiers}) "
-                f"into {tokens_used:,} of {state['token_budget']:,} tokens."
-            )
+            message = self._apply_model_pack(state, excluded | rejected)
         else:
             packed_ids = list(synth_data.get("cited_nodes") or [])
             if excluded:
@@ -1044,6 +1025,38 @@ class ResearchWorkflow:
         return state
 
     # -- evidence packing helpers ----------------------------------------
+    def _apply_model_pack(self, state: ResearchState, excluded: set) -> str:
+        """Pack evidence for the model into ``state`` and describe the result."""
+        result, allocation, tokens_used = self._pack_for_model(state, excluded)
+        packed_ids = result.node_ids
+        state["packed_node_ids"] = packed_ids
+        state["packed_evidence"] = [asdict(item) for item in result.items]
+        report = result.report()
+        state["context_budget"] = {
+            "route": str(state.get("route") or "research"),
+            "profile": state.get("context_profile") or {},
+            "total": state["token_budget"],
+            "allocation": allocation,
+            "evidence": report,
+        }
+        state["context_usage"] = {
+            "nodes_retrieved": result.candidates,
+            "nodes_used": len(packed_ids),
+            "nodes_dropped": len(result.dropped),
+            "tokens_used": tokens_used,
+            "token_budget": state["token_budget"],
+            "context_window": (state.get("context_profile") or {}).get("context_window"),
+            "allocation": allocation,
+            "tiers": report["tiers"],
+            "selected_node_ids": packed_ids,
+            "excluded_node_ids": sorted(excluded),
+        }
+        tiers = ", ".join(f"{count} {tier}" for tier, count in report["tiers"].items()) or "none"
+        return (
+            f"Packed {len(packed_ids)} of {result.candidates} evidence item(s) ({tiers}) "
+            f"into {tokens_used:,} of {state['token_budget']:,} tokens."
+        )
+
     @staticmethod
     def _node_status(node: Any) -> str:
         return node.status if isinstance(node.status, str) else node.status.value
@@ -1146,7 +1159,7 @@ class ResearchWorkflow:
         tokens_used = (
             result.tokens_used
             + min(demands["conversation"] or 0, allocation.get("conversation", 0))
-            + memory_tokens
+            + min(memory_tokens, allocation.get("memory", 0))
             + min(demands.get("findings") or 0, allocation.get("findings", 0))
         )
         return result, allocation, tokens_used
@@ -1237,6 +1250,8 @@ class ResearchWorkflow:
         answer_text, cited, structured, model_status, model_error = self._model_answer(
             state, packed_ids
         )
+        # A too-large prompt is repacked into a smaller context and retried.
+        packed_ids = list(state.get("packed_node_ids") or [])
         if answer_text is not None:
             state["structured"] = structured or {}
             state["answer"] = answer_text
@@ -1414,6 +1429,36 @@ class ResearchWorkflow:
         return f" [source {label}]" if label else ""
 
     # -- System 2 answer -------------------------------------------------
+    @staticmethod
+    def _fit_memory(items: List[Dict[str, Any]], budget: Optional[int]) -> List[Dict[str, Any]]:
+        """Memory items, in selector order, that fit the allocated memory share."""
+        if budget is None:
+            return list(items)
+        kept: List[Dict[str, Any]] = []
+        used = 64  # section header
+        for item in items:
+            cost = int(item.get("tokens") or count_tokens(str(item.get("text") or ""))) + 48
+            if used + cost > budget:
+                break
+            kept.append(item)
+            used += cost
+        return kept
+
+    @staticmethod
+    def _fit_lines(text: str, budget: Optional[int]) -> str:
+        """Leading whole lines of ``text`` that fit the allocated share."""
+        if budget is None or not text:
+            return text
+        kept: List[str] = []
+        used = 0
+        for line in text.split("\n"):
+            cost = count_tokens(line) + 1
+            if used + cost > budget:
+                break
+            kept.append(line)
+            used += cost
+        return "\n".join(kept).strip()
+
     def _synthesis_prompt(self, state: ResearchState, packed_ids: List[str]) -> str:
         """Prompt with every context section sized by the run's allocation."""
         history = state.get("conversation_history") or []
@@ -1439,7 +1484,9 @@ class ResearchWorkflow:
         ]
         if conversation_context:
             sections.append(conversation_context)
-        memory_context = state.get("memory_context") or []
+        memory_context = self._fit_memory(
+            state.get("memory_context") or [], allocation.get("memory")
+        )
         if memory_context:
             memory_blocks = [
                 wrap_untrusted(
@@ -1456,7 +1503,9 @@ class ResearchWorkflow:
                 f"{state.get('memory_selector') or 'memory provider'}; not citable):\n"
                 + "\n\n".join(memory_blocks)
             )
-        findings = findings_text(state.get("subagent_findings") or [])
+        findings = self._fit_lines(
+            findings_text(state.get("subagent_findings") or []), allocation.get("findings")
+        )
         if findings:
             sections.append(
                 "Findings from research subagents (each lists the evidence it relies on; "
@@ -1506,6 +1555,51 @@ class ResearchWorkflow:
         conversational = state.get("route") == "conversation"
         if not packed_ids and not conversational:
             return None, [], None, "skipped", ""
+        result = self._model_attempt(state, packed_ids)
+        if result[0] is None and self._shrink_after_too_large(state):
+            result = self._model_attempt(state, list(state.get("packed_node_ids") or []))
+        return result
+
+    def _shrink_after_too_large(self, state: ResearchState) -> bool:
+        """Repack into a smaller budget after the provider rejected the prompt size.
+
+        Returns ``True`` when a smaller context was packed and one more
+        attempt is worthwhile. The reduced budget also applies to any repair
+        pass later in the run.
+        """
+        exc = self._last_model_error
+        if not isinstance(exc, ModelRequestTooLargeError):
+            return False
+        current = int(state["token_budget"])
+        smaller = reduced_budget(current, exc.limit_tokens, output_reserve(self.llm))
+        if smaller is None:
+            return False
+        state["token_budget"] = smaller
+        excluded = set(state.get("excluded_node_ids") or []) | rejected_claim_ids(self.ctxflow)
+        message = self._apply_model_pack(state, excluded)
+        if not state.get("packed_node_ids") and state.get("route") != "conversation":
+            return False
+        self._emit(
+            "synthesize",
+            "started",
+            f"The provider rejected the prompt as too large; retrying with a smaller context. {message}",
+            state.get("context_usage") or {},
+        )
+        state["model_alerts"] = list(state.get("model_alerts") or []) + [
+            {
+                "type": "context_reduced",
+                "message": (
+                    "The prompt exceeded the model provider's request limit, so the answer "
+                    f"was written from a smaller context ({current:,} → {smaller:,} tokens)."
+                ),
+            }
+        ]
+        return True
+
+    def _model_attempt(self, state: ResearchState, packed_ids: List[str]) -> tuple:
+        """One synthesis call (streamed or structured); records the failure cause."""
+        self._last_model_error = None
+        conversational = state.get("route") == "conversation"
         prompt = self._synthesis_prompt(state, packed_ids)
         if _streaming_enabled(self.llm):
             return self._stream_answer(state, prompt, packed_ids)
@@ -1514,6 +1608,7 @@ class ResearchWorkflow:
             parsed = self.llm.complete_json(prompt, system=_SYNTHESIS_JSON_SYSTEM)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Structured synthesis failed: %s", exc)
+            self._last_model_error = exc
             return None, [], None, "error", type(exc).__name__
         if not isinstance(parsed, dict) or not parsed:
             return None, [], None, "invalid_output", ""
@@ -1572,6 +1667,7 @@ class ResearchWorkflow:
                 flush()
         except Exception as exc:  # noqa: BLE001 - surfaced as degraded
             logger.warning("Streaming synthesis failed: %s", exc)
+            self._last_model_error = exc
             error = str(exc).strip() or type(exc).__name__
         flush(force=True)
         state["thinking"] = "".join(thinking)[:_THINKING_LIMIT]
@@ -1584,7 +1680,7 @@ class ResearchWorkflow:
             return None, [], None, "invalid_output", ""
         answer, cited, removed = self._normalize_citations(raw, packed_ids)
         if removed:
-            state["model_alerts"] = [
+            state["model_alerts"] = list(state.get("model_alerts") or []) + [
                 {
                     "type": "citation_cleanup",
                     "message": f"Removed {removed} citation(s) to evidence that was not supplied.",

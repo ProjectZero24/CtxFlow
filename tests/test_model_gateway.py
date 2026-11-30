@@ -11,14 +11,17 @@ from fastapi.testclient import TestClient
 
 from researchos.api.server import create_app
 from researchos.gateway import (
+    PROVIDER_PRESETS,
     ModelCallError,
     ModelConfig,
     ModelConfigError,
     ModelGateway,
     ModelGatewayError,
+    ModelRequestTooLargeError,
     ModelResponseError,
     create_model_gateway,
     estimate_tokens,
+    load_fallback_configs,
     load_model_config,
     model_enabled,
 )
@@ -399,6 +402,135 @@ class TestCompletion:
         assert gateway.usage()["calls"] == 0
         assert gateway.usage()["total_tokens"] == 0
         assert gateway.usage_by_model() == {}
+
+
+# ---------------------------------------------------------------------------
+# Provider token limits and fallbacks
+# ---------------------------------------------------------------------------
+
+GROQ_413 = (
+    "Error code: 413 - {'error': {'message': 'Request too large for model "
+    "`openai/gpt-oss-120b` in organization `org_abc` service tier `on_demand` on "
+    "tokens per minute (TPM): Limit 8000, Requested 10964, please reduce your "
+    "message size and try again.'}}"
+)
+
+
+def stream_chunk(content=None, reasoning=None):
+    delta = SimpleNamespace(content=content, reasoning=reasoning)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)], usage=None)
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class TestTokenLimits:
+    def test_request_too_large_is_reported_concisely_and_the_limit_learned(self):
+        gateway, client, sleeps = gateway_with([StatusError(413, GROQ_413), response("ok")])
+
+        with pytest.raises(ModelRequestTooLargeError) as excinfo:
+            gateway.complete("prompt")
+
+        error = excinfo.value
+        assert (error.limit_tokens, error.requested_tokens) == (8000, 10964)
+        assert "requested 10,964 tokens, limit 8,000" in str(error)
+        assert "org_abc" not in str(error)
+        assert sleeps == [] and len(client.completions.calls) == 1  # not retried
+        assert gateway.request_token_limit == 8000
+
+        # The next request's completion reserve is trimmed so it fits the limit.
+        gateway.complete("x" * 24_000)  # ~6000 prompt tokens
+        assert client.completions.calls[-1]["max_tokens"] == int(8000 * 0.95) - 6000
+
+    def test_calls_are_paced_to_the_tokens_per_minute_allowance(self):
+        clock = FakeClock()
+        gateway = ModelGateway(
+            config(tokens_per_minute=1000, max_tokens=300),
+            client=FakeClient([response("ok", 200, 400, 600)]),
+            sleep=clock.sleep,
+            clock=clock,
+        )
+
+        gateway.complete("x" * 1600)  # reserves 400 + 300, settles to 600 used
+        assert clock.sleeps == []
+        gateway.complete("x" * 1600)  # 600 + 700 > 1000: wait for the window
+
+        assert clock.sleeps == [60.0]
+
+
+class TestFallbacks:
+    def test_failed_call_uses_the_next_provider_and_usage_includes_it(self):
+        fallback, _, _ = gateway_with(
+            [response("from fallback")], provider="openrouter", model_id="fb-model"
+        )
+        primary = ModelGateway(
+            config(max_retries=0),
+            client=FakeClient([StatusError(503)]),
+            sleep=lambda _: None,
+            fallbacks=[fallback],
+        )
+
+        assert primary.complete("prompt") == "from fallback"
+        assert primary.usage()["calls"] == 1 and primary.usage()["failures"] == 1
+        assert set(primary.usage_by_model()) == {"test-model", "fb-model"}
+
+    def test_stream_falls_back_only_before_answer_text(self):
+        def fallback_gateway():
+            gateway, client, _ = gateway_with([[stream_chunk(content="hi")]], model_id="fb")
+            return gateway, client
+
+        fallback, _ = fallback_gateway()
+        primary = ModelGateway(
+            config(max_retries=0),
+            client=FakeClient([StatusError(413, GROQ_413)]),
+            fallbacks=[fallback],
+        )
+        assert list(primary.stream("prompt")) == [("content", "hi")]
+
+        def dropped():
+            yield stream_chunk(content="partial")
+            raise ConnectionError("connection dropped")
+
+        fallback, fallback_client = fallback_gateway()
+        primary = ModelGateway(
+            config(max_retries=0), client=FakeClient([dropped()]), fallbacks=[fallback]
+        )
+        with pytest.raises(ModelCallError, match="interrupted"):
+            list(primary.stream("prompt"))
+        assert fallback_client.completions.calls == []
+
+    def test_fallback_providers_use_their_own_presets(self):
+        env = {
+            "GROQ_API_KEY": "g",
+            "OPENROUTER_API_KEY": "o",
+            "RESEARCHOS_MODEL_ID": "primary-model",
+            "RESEARCHOS_MODEL_BASE_URL": "http://primary.local/v1",
+            "RESEARCHOS_MODEL_FALLBACKS": "openrouter:openai/gpt-oss-20b, ollama:qwen3:8b",
+        }
+
+        configs = load_fallback_configs(env)
+
+        assert [(c.provider, c.model_id) for c in configs] == [
+            ("openrouter", "openai/gpt-oss-20b"),
+            ("ollama", "qwen3:8b"),
+        ]
+        assert configs[0].base_url == PROVIDER_PRESETS["openrouter"].base_url
+        assert configs[0].api_key == "o"
+        # The prompt is sized for the smallest window in the chain (Ollama 8k).
+        gateway = create_model_gateway({**env, "RESEARCHOS_MODEL_ENABLED": "1"})
+        assert gateway.context_window == 8_192
+        with pytest.raises(ModelConfigError, match="RESEARCHOS_MODEL_FALLBACKS"):
+            load_fallback_configs({"RESEARCHOS_MODEL_FALLBACKS": "nvidia"})
 
 
 # ---------------------------------------------------------------------------

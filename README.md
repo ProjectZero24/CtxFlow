@@ -385,6 +385,8 @@ export RESEARCHOS_MODEL_ID=openai/gpt-oss-20b
 export RESEARCHOS_MODEL_TIMEOUT_S=20
 export RESEARCHOS_MODEL_MAX_TOKENS=2048
 export RESEARCHOS_MAX_RETRIES=2
+export RESEARCHOS_MODEL_TPM=8000            # optional: provider tokens-per-minute allowance
+export RESEARCHOS_MODEL_FALLBACKS=openrouter:openai/gpt-oss-20b   # optional failover
 export RESEARCHOS_LLM_CLAIM_EXTRACTION=1
 export GROQ_API_KEY=...
 researchos-api
@@ -397,6 +399,13 @@ and `RESEARCHOS_MODEL_API_KEY` are optional escape hatches for self-hosted or
 proxied OpenAI-compatible endpoints. Only `src/researchos/gateway/model.py`
 imports a provider SDK; agents and skills receive a plain
 `(prompt, system="") -> str` callable.
+
+`RESEARCHOS_MODEL_FALLBACKS` is an opt-in, ordered list of `provider` or
+`provider:model` entries. When a call still fails after its retries, the next
+provider is tried with its own preset endpoint and API-key variable (for
+example `OPENROUTER_API_KEY`); a stream fails over only before its first answer
+text. Prompts are sized for the smallest context window in the chain. Usage
+totals include fallback calls, and `/api/model/usage` lists them per model.
 
 ### How a chat turn works
 
@@ -426,9 +435,13 @@ window of the model ID (for example 131k for gpt-oss and Llama 3.3, 1M for
 Gemini). Ollama defaults to 8k because it serves its configured `num_ctx`.
 Without a model, `RESEARCHOS_CONTEXT_WINDOW` sizes the evidence path.
 `RESEARCHOS_CONTEXT_MAX_INPUT_TOKENS` optionally caps the prompt for cost or
-latency. The budget is split by route between conversation, project memory,
-evidence and subagent findings, and any share a section cannot use flows to the
-others.
+latency. When the provider's per-request limit is known — `RESEARCHOS_MODEL_TPM`,
+or the tokens-per-minute allowance the gateway learns from the provider's first
+rate-limit or 413 "request too large" error — the prompt is also sized so one
+request (prompt plus reply) fits under it. The budget is split by route between
+conversation, project memory, evidence and subagent findings, and any share a
+section cannot use flows to the others; memory and findings are trimmed to
+their shares.
 
 **Evidence packing** (`researchos.orchestration.packing`) scores candidates by
 retrieval score, relevance to the question and continuity (evidence this
@@ -451,6 +464,15 @@ deterministic evidence bullets and sets `"status": "degraded"` on the run
 the first 401, so ingestion does not retry a dead provider for every node.
 Rate-limit responses are retried after the provider's own hint (for example
 Groq's `try again in 18.4s`), capped at 30 s per attempt.
+
+A prompt the provider rejects as too large (HTTP 413) is not retried
+unchanged: the gateway records the stated limit, the workflow repacks the
+evidence into a smaller budget and retries once, and the run carries a
+`context_reduced` alert. Deep-research analysts do the same for their own
+evidence packs. Once the tokens-per-minute allowance is known, the gateway
+paces calls (including parallel analysts) to stay inside the rolling minute,
+waiting at most 60 s per call, and trims the reply reserve when a prompt would
+otherwise push one request over the limit.
 
 Free provider tiers cap tokens per minute (Groq's free tier is 8k TPM).
 Reading a batch of fresh abstracts can spend that entire window before the
