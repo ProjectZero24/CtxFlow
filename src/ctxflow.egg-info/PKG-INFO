@@ -27,12 +27,18 @@ Provides-Extra: orchestration
 Requires-Dist: langgraph>=1.0; extra == "orchestration"
 Provides-Extra: mcp
 Requires-Dist: mcp>=1.0; extra == "mcp"
+Provides-Extra: web
+Requires-Dist: ddgs>=9.0; extra == "web"
+Provides-Extra: documents
+Requires-Dist: python-docx>=1.1; extra == "documents"
+Provides-Extra: laya
+Requires-Dist: laya>=0.5; python_version >= "3.10" and extra == "laya"
 Provides-Extra: dev
 Requires-Dist: pytest>=7.0; extra == "dev"
 Requires-Dist: pytest-cov>=4.0; extra == "dev"
 Requires-Dist: pytest-asyncio>=0.23; extra == "dev"
 Provides-Extra: all
-Requires-Dist: ctxflow[binary,dev,llm,local-embeddings,mcp,nlp,orchestration,researchos]; extra == "all"
+Requires-Dist: ctxflow[binary,dev,documents,laya,llm,local-embeddings,mcp,nlp,orchestration,researchos,web]; extra == "all"
 Requires-Dist: spacy>=3.0; extra == "all"
 Requires-Dist: msgpack>=1.0; extra == "all"
 Requires-Dist: fastapi>=0.110; extra == "all"
@@ -42,6 +48,8 @@ Requires-Dist: pymupdf>=1.24; extra == "all"
 Requires-Dist: sse-starlette>=2.0; extra == "all"
 Requires-Dist: langgraph>=1.0; extra == "all"
 Requires-Dist: mcp>=1.0; extra == "all"
+Requires-Dist: ddgs>=9.0; extra == "all"
+Requires-Dist: python-docx>=1.1; extra == "all"
 Requires-Dist: pytest>=7.0; extra == "all"
 Requires-Dist: pytest-cov>=4.0; extra == "all"
 Requires-Dist: pytest-asyncio>=0.23; extra == "all"
@@ -62,9 +70,7 @@ A schema-agnostic, incrementally-built graph memory framework for LLM agents.
 
 ## Layer 1 delivery status
 
-The Christo-owned memory work is tracked in
-[`docs/team/CHRISTO.md`](docs/team/CHRISTO.md). The following deliverables are
-implemented and locally verified:
+The following memory deliverables are implemented and locally verified:
 
 - project-scoped memory records and fail-closed in-memory/PostgreSQL retrieval;
 - atomic supersession and degree-cap regression coverage;
@@ -96,6 +102,13 @@ python -m researchos.eval
 
 The optional `ContextProvider` is now wired into `create_app(memory_store=...)`
 behind `RESEARCHOS_MEMORY_ENABLED`; the default app remains memory-disabled.
+When enabled, every research run's `memory` stage retrieves durable project
+memory (25% of the run token budget) and passes it to structured synthesis as
+non-citable background. Set `LAYA_CONTEXT_SELECTION=true` to replace greedy
+packing with the Laya System-1 selector (`ctxflow.laya_provider`); without the
+`laya` package installed it uses a deterministic `HeuristicLayaRouter`. Run
+results expose `memory_context`, `memory_context_ids`, and `memory_selector`,
+and the previous turn's IDs feed Laya's continuity signal.
 The built-in memory stores now expose optional append-only
 `append_run_event()` and `verify_run_event_chain()` capabilities. These methods
 are deliberately not required by the shared `MemoryStore` protocol.
@@ -105,9 +118,35 @@ against a separate staging database. No staging configuration is present in
 this checkout, so the source database has not been used as a restore target.
 
 The existing rehearsal command validates a custom backup archive with
-`pg_restore --list` without modifying the source database. See
-[`docs/ctxflow_s7_rollback.md`](docs/ctxflow_s7_rollback.md) for the safe
-staging and rollback procedure.
+`pg_restore --list` without modifying the source database. Backup and restore
+are driven by [`scripts/backup_restore.py`](scripts/backup_restore.py); always
+restore into a separate staging database, never the source.
+
+---
+
+## Docker
+
+```bash
+# .env must define DB_PASSWORD (see .env.example for the other variables)
+docker compose up --build                # PostgreSQL+pgvector and the API/UI on :8000
+docker compose --profile ollama up       # adds a local Ollama model server
+docker compose --profile dev up          # adds the Vite dev server on :5173
+```
+
+- Migrations in `migrations/` are applied once, when the `pgdata` volume is first created.
+- Project graphs are stored in PostgreSQL (`project_graph_*` tables, migration `006`) when
+  `RESEARCHOS_GRAPH_BACKEND=postgres`, which compose sets by default; outside compose the
+  default is the JSON files under `RESEARCHOS_DATA_DIR`. Existing JSON graphs are imported
+  into PostgreSQL on first load. Existing `pgdata` volumes need `migrations/006_project_graph.sql`
+  applied by hand, because init scripts only run on an empty volume.
+- Run records and project metadata still live in `RESEARCHOS_DATA_DIR`.
+- `INSTALL_LAYA=false` (build arg) skips the Laya extra (torch) for a much smaller image.
+- Set `RESEARCHOS_MODEL_PROVIDER=ollama` and `RESEARCHOS_MODEL_BASE_URL=http://ollama:11434/v1` to use the Ollama service.
+- The Laya extra requires Python 3.10+: `pip install "ctxflow[laya]"`.
+- The graph view loads through the paged `GET /api/graph/page?project_id=&cursor=&limit=` endpoint.
+- Durable memory is browsable by storage tier (hot/warm/cold) through `GET /api/memory/page`
+  and the UI's Memory tab. `advise=true` adds Laya tier proposals when `LAYA_TIERING=true`;
+  proposals are advisory and never override the deterministic tier rules.
 
 ---
 
@@ -287,6 +326,10 @@ agents (Retriever → Reader → Synthesizer → Critic), four schema-registered
 skills, a FastAPI backend, a bundled Research Trace UI, and an evaluation
 harness with two flat-RAG baselines.
 
+The end-to-end workspace design is in
+[`docs/MVP_SYSTEM_DESIGN.md`](docs/MVP_SYSTEM_DESIGN.md); [`docs/Executionplan.md`](docs/Executionplan.md)
+tracks its implementation phases and verified status.
+
 ### Install and run
 
 ```bash
@@ -304,6 +347,11 @@ Open <http://127.0.0.1:8000>. The workspace exposes:
 | Agent chat (SSE also at `/api/stream`) | `POST /api/chat` |
 | Paper ingestion (metadata + abstract) | `POST /api/papers/ingest` |
 | PDF ingestion (Paper Reader skill) | `POST /api/papers/upload` |
+| Document upload (PDF/HTML/Markdown/text/DOCX), ingestors, DOI lookup | `POST /api/papers/upload`, `GET /api/papers/ingestors`, `POST /api/papers/resolve-doi` |
+| Claims and review (`?project_id=`) | `GET /api/claims`, `GET /api/claims/{id}`, `POST /api/claims/{id}/review` |
+| Project objective, milestones, decisions, activity | `PATCH /api/projects/{id}`, `POST .../milestones`, `POST .../decisions`, `GET .../activity` |
+| Overview, lineage, sharing, cross-search | `GET .../overview`, `GET .../lineage`, `PUT .../sharing`, `POST .../cross-search` |
+| Project export / restore-only import | `GET /api/projects/{id}/export`, `POST /api/projects/import` |
 | Researcher notes | `POST/GET /api/notes` |
 | Graph data / stats | `GET /api/graph/data`, `GET /api/graph/stats` |
 | Research Trace | `POST /api/trace` |
@@ -311,10 +359,10 @@ Open <http://127.0.0.1:8000>. The workspace exposes:
 | Skill discovery | `GET /api/skills` |
 | OpenAPI docs | `GET /docs` |
 
-The UI is dependency-free (vanilla JS/SVG) and ships inside the wheel, so
-it needs no npm build. Clicking a citation or graph node opens the
-Research Trace panel: provenance chain, superseded claims, contradictions,
-and source papers.
+The UI is a React app built from `frontend/` into `src/researchos/web`, so the
+wheel ships the built files and needs no npm at runtime. Clicking a citation,
+claim or graph node shows it in the Inspector: provenance chain, superseded
+claims, contradictions, and source papers.
 
 ### Orchestration (LangGraph) and arXiv MCP
 
@@ -350,6 +398,32 @@ than failed. `LiteratureSearchSkill.transport_stats` exposes
 The checked-in demo corpus (`src/researchos/demo/corpus.json`) is **22 real
 arXiv papers** with curated `supersedes` / `contradicts` relations between real
 claims; `POST /api/demo/seed` is idempotent per arXiv ID.
+
+### Coordinator
+
+The Coordinator tab runs an optional, bounded loop that advances a project on
+its own: it snapshots project state, lists eligible actions with fixed rules,
+lets a selector pick one, runs it through the `ToolHarness`, and repeats.
+Actions are research runs on the objective, dataset analysis, a chart per
+analysed dataset, a drafted cited report, and rebuilding stale reports. A
+missing objective or unreviewed claims pause the session as `waiting_human`.
+
+```bash
+export RESEARCHOS_COORDINATOR_SELECTOR=laya            # laya (default) | rules
+export RESEARCHOS_COORDINATOR_LAYA_MIN_CONFIDENCE=0.5  # below this, use rules
+export RESEARCHOS_COORDINATOR_LAYA_TIMEOUT=30          # seconds per choice
+```
+
+Without the `laya` package, or on timeout, error or low confidence, the rule
+choice is used and the reason is stored on the step. Sessions stop on `done`,
+the step/minute/research-run budgets, two consecutive failures, or two steps
+with no state change.
+
+| Purpose | Route |
+|---|---|
+| Preview next step | `GET /api/projects/{id}/coordinator/next?selector=` |
+| Start / list sessions | `POST` / `GET /api/projects/{id}/coordinator/sessions` |
+| Session detail / stop | `GET .../sessions/{sid}`, `POST .../sessions/{sid}/stop` |
 
 ### Model consumption
 
