@@ -16,8 +16,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # Set INSTALL_LAYA=false for a much smaller image (the heuristic router is used instead).
 ARG INSTALL_LAYA=true
-# Set INSTALL_LOCAL_EMBEDDINGS=true to bundle sentence-transformers for BGE embeddings.
-ARG INSTALL_LOCAL_EMBEDDINGS=false
+# Local BGE embeddings + NLI verification for semantic claim deduplication.
+# Set INSTALL_LOCAL_EMBEDDINGS=false to fall back to lexical hashing and word rules.
+ARG INSTALL_LOCAL_EMBEDDINGS=true
 
 WORKDIR /app
 COPY pyproject.toml README.md ./
@@ -26,8 +27,8 @@ COPY migrations ./migrations
 COPY scripts ./scripts
 COPY --from=frontend /build/src/researchos/web ./src/researchos/web
 
-# CPU-only torch keeps the Laya extra from pulling CUDA wheels.
-RUN if [ "$INSTALL_LAYA" = "true" ]; then \
+# CPU-only torch keeps Laya and sentence-transformers from pulling CUDA wheels.
+RUN if [ "$INSTALL_LAYA" = "true" ] || [ "$INSTALL_LOCAL_EMBEDDINGS" = "true" ]; then \
         pip install torch --index-url https://download.pytorch.org/whl/cpu ; \
     fi \
     && EXTRAS="researchos,orchestration,mcp,web" \
@@ -42,6 +43,12 @@ RUN useradd --create-home --uid 10001 researchos \
     && mkdir -p /data \
     && chown -R researchos:researchos /data /app
 USER researchos
+
+# Bake the claim models into the image so the API starts without network access.
+RUN if [ "$INSTALL_LOCAL_EMBEDDINGS" = "true" ]; then \
+        python -c "from sentence_transformers import SentenceTransformer, CrossEncoder; \
+SentenceTransformer('BAAI/bge-small-en-v1.5'); CrossEncoder('cross-encoder/nli-deberta-v3-xsmall')" ; \
+    fi
 VOLUME ["/data"]
 EXPOSE 8000
 

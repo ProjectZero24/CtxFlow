@@ -65,6 +65,7 @@ class ComposeRequest(BaseModel):
     use_model: bool = False
     formats: Optional[List[Literal["markdown", "html", "latex", "pdf"]]] = None
     build: bool = True
+    policy: Optional[Literal["provisional", "verified_only", "review_complete"]] = None
 
 
 class BuildRequest(BaseModel):
@@ -141,12 +142,16 @@ def compose_artifact(request: ComposeRequest) -> Dict[str, Any]:
     llm = _app_state.get("model_gateway") if request.use_model else None
     if request.use_model and llm is None:
         raise HTTPException(409, detail="use_model requested but no model gateway is configured.")
+    policy = request.policy
+    workspace = _app_state.get("workspace")
+    if policy is None and workspace is not None:
+        policy = workspace.get_meta(pid).report_policy
     try:
         spec, warnings = compose_report_spec(
             pid, graph, topic=request.topic, title=request.title, template=request.template,
             authors=request.authors, max_sources=request.max_sources,
             analysis_ids=request.analysis_ids, chart_ids=request.chart_ids, llm=llm,
-            formats=list(request.formats) if request.formats else None,
+            formats=list(request.formats) if request.formats else None, policy=policy,
         )
         record = workstation().artifacts.create(pid, graph, spec, build=request.build)
     except ValueError as exc:

@@ -2,10 +2,38 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { useAppState, useDispatch } from "../store/AppContext";
 import { toast } from "./Sidebar";
-import type { CrossSearchResult, ProjectOverview } from "../types";
+import type { CrossSearchResult, GraphQuality, ProjectOverview } from "../types";
 import "../data.css";
 
 const fmtTime = (at: number) => new Date(at * 1000).toLocaleString();
+const pct = (value: unknown) => (typeof value === "number" ? `${Math.round(value * 100)}%` : "—");
+
+function QualityCard({ quality }: { quality: GraphQuality }) {
+  const m = quality.metrics;
+  const backlog = (m.review_backlog_by_priority ?? {}) as Record<string, number>;
+  return (
+    <div className="data-card">
+      <div className="data-row" style={{ justifyContent: "space-between" }}>
+        <div className="data-card-title">Knowledge quality</div>
+        <span className={`status-pill status-${quality.healthy ? "ok" : "error"}`}>{quality.healthy ? "no integrity errors" : "integrity errors"}</span>
+      </div>
+      <dl className="data-values">
+        <div><dt>claims with a source</dt><dd>{pct(m.provenance_coverage)}</dd></div>
+        <div><dt>claims with a location</dt><dd>{pct(m.location_coverage)}</dd></div>
+        <div><dt>duplicate rate</dt><dd>{pct(m.duplicate_rate)}</dd></div>
+        <div><dt>possible duplicates</dt><dd>{String(m.possible_duplicates_unresolved ?? 0)}</dd></div>
+        <div><dt>multi-source claims</dt><dd>{String(m.multi_source_claims ?? 0)}</dd></div>
+        <div><dt>claims in conflicts</dt><dd>{String(m.conflict_claims ?? 0)}</dd></div>
+        <div><dt>review backlog</dt><dd>{backlog.high ?? 0} high · {backlog.medium ?? 0} medium · {backlog.low ?? 0} low</dd></div>
+      </dl>
+      {quality.issues.map((issue) => (
+        <div key={issue.code} className={issue.severity === "info" ? "data-muted" : issue.severity === "error" ? "data-error" : "data-warning"}>
+          {issue.message} ({issue.count})
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function OverviewPanel() {
   const { currentProjectId: projectId, projects } = useAppState();
@@ -16,6 +44,7 @@ export function OverviewPanel() {
   const [decision, setDecision] = useState({ title: "", rationale: "" });
   const [query, setQuery] = useState("");
   const [cross, setCross] = useState<CrossSearchResult | null>(null);
+  const [quality, setQuality] = useState<GraphQuality | null>(null);
   const [error, setError] = useState("");
 
   const refresh = useCallback(async () => {
@@ -26,6 +55,11 @@ export function OverviewPanel() {
       setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load overview.");
+    }
+    try {
+      setQuality(await api.graph.quality(projectId));
+    } catch {
+      setQuality(null);
     }
   }, [projectId]);
 
@@ -142,6 +176,8 @@ export function OverviewPanel() {
             <div><dt>next due</dt><dd>{overview.milestones.next ? `${overview.milestones.next.title} (${overview.milestones.next.due})` : "—"}</dd></div>
           </dl>
         </div>
+
+        {quality && <QualityCard quality={quality} />}
 
         {!!overview.stale_artifacts.length && (
           <div className="data-card">

@@ -81,6 +81,15 @@ class PostgresGraphBackend:
             timeout=_CALL_TIMEOUT_S
         )
 
+    @property
+    def pool(self) -> Any:
+        """The asyncpg pool (shared with the claim vector store)."""
+        return self._pool
+
+    def run(self, coro: Any) -> Any:
+        """Run a coroutine using this backend's pool on its private loop."""
+        return self._run(coro)
+
     def load(self, project_id: str) -> Optional[ContextGraph]:
         return self._run(self._store.load_graph(project_id))
 

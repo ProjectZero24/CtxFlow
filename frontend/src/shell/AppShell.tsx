@@ -15,6 +15,8 @@ import { ReportsPanel } from "../components/ReportsPanel";
 import { OverviewPanel } from "../components/OverviewPanel";
 import { SourcesPanel } from "../components/SourcesPanel";
 import { EvidencePanel } from "../components/EvidencePanel";
+import { ReaderPanel } from "../components/ReaderPanel";
+import { GapsPanel } from "../components/GapsPanel";
 import { ActivityPanel } from "../components/ActivityPanel";
 import { CoordinatorPanel } from "../components/CoordinatorPanel";
 import { ProjectExplorer } from "./ProjectExplorer";
@@ -40,6 +42,12 @@ export function AppShell() {
   const tabs = useWorkspaceTabs(state.currentProjectId);
   const { openTab } = tabs;
   const [sourceFilter, setSourceFilter] = useState("");
+  const [reader, setReader] = useState({ sourceId: "", claimId: "" });
+  const openReader = useCallback((sourceId: string, claimId = "") => {
+    setReader({ sourceId, claimId });
+    openTab("reader");
+  }, [openTab]);
+  useEffect(() => { setReader({ sourceId: "", claimId: "" }); }, [state.currentProjectId]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [addMaterial, setAddMaterial] = useState<MaterialKind | "any" | null>(null);
@@ -69,7 +77,9 @@ export function AppShell() {
     switch (view) {
       case "overview": return <OverviewPanel />;
       case "coordinator": return <CoordinatorPanel onNavigate={(v) => { if (isView(v)) openTab(v); }} />;
-      case "sources": return <SourcesPanel onShowClaims={(id) => { setSourceFilter(id); openTab("evidence"); }} />;
+      case "sources": return <SourcesPanel onShowClaims={(id) => { setSourceFilter(id); openTab("evidence"); }} onRead={(id) => openReader(id)} />;
+      case "reader": return <ReaderPanel sourceId={reader.sourceId} focusClaimId={reader.claimId} onSelectSource={(id) => openReader(id)} />;
+      case "gaps": return <GapsPanel onOpenSource={openReader} />;
       case "evidence": return <EvidencePanel sourceFilter={sourceFilter} onClearSource={() => setSourceFilter("")} />;
       case "graph": return <GraphPanel />;
       case "memory": return <MemoryPanel />;

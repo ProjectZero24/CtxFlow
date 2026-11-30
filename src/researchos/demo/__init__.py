@@ -23,6 +23,7 @@ from ctxflow import CtxFlow
 from ctxflow.models import Edge, Node, NodeStatus
 from researchos.claims import SENTENCE_SPLIT_VERSION, claim_provenance
 from researchos.project_store import sha256_bytes
+from researchos.source_text import remember_source_text
 
 _HERE = Path(__file__).parent
 _CORPUS_PATH = _HERE / "corpus.json"
@@ -273,6 +274,7 @@ def seed_demo_corpus(
         papers_ingested += 1
 
         abstract = str(record.get("abstract") or "")
+        remember_source_text(project_id, paper_id, kind="abstract", text=abstract)
         abstract_hash = sha256_bytes(abstract.encode("utf-8"))
         for sentence in _claim_sentences(abstract):
             ctxflow.ingest(

@@ -448,6 +448,7 @@ class ProjectResponse(BaseModel):
     objective: str = ""
     milestones: List[Dict[str, Any]] = Field(default_factory=list)
     shared_with: List[str] = Field(default_factory=list)
+    report_policy: str = "provisional"
 
 
 class ProjectListResponse(BaseModel):
@@ -458,6 +459,9 @@ class ProjectUpdateRequest(BaseModel):
     name: Optional[str] = Field(None, max_length=200)
     description: Optional[str] = Field(None, max_length=4000)
     objective: Optional[str] = Field(None, max_length=4000)
+    report_policy: Optional[str] = Field(
+        None, pattern="^(provisional|verified_only|review_complete)$"
+    )
 
 
 class MilestoneRequest(BaseModel):

@@ -45,9 +45,13 @@ src/researchos/activity.py
 src/researchos/analytics.py
 src/researchos/artifacts.py
 src/researchos/charts.py
+src/researchos/claim_identity.py
+src/researchos/claim_similarity.py
 src/researchos/claims.py
+src/researchos/context_window.py
 src/researchos/coordinator.py
 src/researchos/graph_backend.py
+src/researchos/graph_quality.py
 src/researchos/guardrails.py
 src/researchos/harness.py
 src/researchos/ingest.py
@@ -56,6 +60,7 @@ src/researchos/persistence.py
 src/researchos/pipeline.py
 src/researchos/project_store.py
 src/researchos/proof.py
+src/researchos/report_policy.py
 src/researchos/sources.py
 src/researchos/workspace_export.py
 src/researchos/workspace_views.py
@@ -90,6 +95,7 @@ src/researchos/eval/__init__.py
 src/researchos/eval/__main__.py
 src/researchos/eval/baselines.py
 src/researchos/eval/benchmark.py
+src/researchos/eval/claim_resolution.py
 src/researchos/eval/dataset.py
 src/researchos/eval/metrics.py
 src/researchos/eval/selector.py
@@ -103,8 +109,12 @@ src/researchos/mcp/arxiv.py
 src/researchos/memory/__init__.py
 src/researchos/memory/context.py
 src/researchos/orchestration/__init__.py
+src/researchos/orchestration/conversation.py
+src/researchos/orchestration/packing.py
 src/researchos/orchestration/research_tasks.py
 src/researchos/orchestration/state.py
+src/researchos/orchestration/subagents.py
+src/researchos/orchestration/turn_router.py
 src/researchos/orchestration/workflow.py
 src/researchos/runs/__init__.py
 src/researchos/skills/__init__.py
@@ -181,6 +191,7 @@ tests/test_api.py
 tests/test_arxiv_mcp.py
 tests/test_atomic_extraction.py
 tests/test_atomic_supersession.py
+tests/test_claim_pipeline.py
 tests/test_claims.py
 tests/test_classification_dataset.py
 tests/test_context_budget.py
@@ -231,6 +242,7 @@ tests/test_serialization.py
 tests/test_server_wiring.py
 tests/test_skills.py
 tests/test_tool_harness.py
+tests/test_turn_coordination.py
 tests/test_web_sources.py
 tests/test_workspace_api.py
 tests/test_workspace_e2e.py

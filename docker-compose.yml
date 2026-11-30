@@ -26,7 +26,7 @@ services:
       context: .
       args:
         INSTALL_LAYA: ${INSTALL_LAYA:-true}
-        INSTALL_LOCAL_EMBEDDINGS: ${INSTALL_LOCAL_EMBEDDINGS:-false}
+        INSTALL_LOCAL_EMBEDDINGS: ${INSTALL_LOCAL_EMBEDDINGS:-true}
     depends_on:
       db:
         condition: service_healthy
@@ -38,6 +38,11 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
       RESEARCHOS_MEMORY_ENABLED: ${RESEARCHOS_MEMORY_ENABLED:-true}
       RESEARCHOS_GRAPH_BACKEND: ${RESEARCHOS_GRAPH_BACKEND:-postgres}
+      # Claim near-duplicates: BGE vectors in pgvector, verified by NLI entailment.
+      RESEARCHOS_CLAIM_VECTOR_STORE: ${RESEARCHOS_CLAIM_VECTOR_STORE:-auto}
+      RESEARCHOS_CLAIM_EMBEDDER: ${RESEARCHOS_CLAIM_EMBEDDER:-auto}
+      RESEARCHOS_CLAIM_VERIFIER: ${RESEARCHOS_CLAIM_VERIFIER:-auto}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
       LAYA_CONTEXT_SELECTION: ${LAYA_CONTEXT_SELECTION:-false}
       LAYA_TIERING: ${LAYA_TIERING:-false}
       RESEARCHOS_MODEL_ENABLED: ${RESEARCHOS_MODEL_ENABLED:-0}

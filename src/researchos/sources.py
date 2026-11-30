@@ -115,6 +115,49 @@ def _base_key(title: str, authors: List[str], year: Optional[int]) -> str:
     return f"{stem}{year or 'nd'}{(words[0].lower() if words else 'source')[:20]}"
 
 
+def normalized_title(value: Any) -> str:
+    """Title comparison key: case, accents, punctuation and spacing removed."""
+    return " ".join(re.findall(r"[a-z0-9]+", _ascii(str(value or "")).lower()))
+
+
+def find_source(
+    graph: Any,
+    *,
+    doi: Any = "",
+    arxiv_id: Any = "",
+    url: Any = "",
+    title: Any = "",
+    year: Any = None,
+) -> Optional[str]:
+    """Existing source node with the same identity, strongest identifier first.
+
+    DOI and arXiv ids match exactly; otherwise a canonical URL, otherwise the
+    normalized title together with the same year (both must be known, so two
+    different papers that share a generic title are not conflated).
+    """
+    from researchos.skills.source_fetch import canonical_url
+
+    wanted = {key for key in (identity_key("doi", doi), identity_key("arxiv", arxiv_id)) if key}
+    url_key = canonical_url(str(url)) if str(url or "").strip() else ""
+    title_key = normalized_title(title)
+    year_key = _year({"year": year})
+    by_url = by_title = None
+    for node in graph.graph.all_nodes():
+        if node.node_type not in SOURCE_NODE_TYPES:
+            continue
+        metadata = node.metadata or {}
+        keys = {identity_key("doi", metadata.get("doi")), identity_key("arxiv", metadata.get("arxiv_id"))}
+        if wanted & keys:
+            return node.id
+        if url_key and by_url is None and str(metadata.get("url") or "").strip():
+            if canonical_url(str(metadata["url"])) == url_key:
+                by_url = node.id
+        if title_key and year_key and by_title is None:
+            if normalized_title(metadata.get("title")) == title_key and _year(metadata) == year_key:
+                by_title = node.id
+    return by_url or by_title
+
+
 def claim_sources(graph: Any, claim_id: str) -> List[str]:
     """Return source-node ids a claim was extracted from."""
     sources = []

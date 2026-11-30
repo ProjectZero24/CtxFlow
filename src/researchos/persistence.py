@@ -54,6 +54,8 @@ class ProjectMeta:
     objective: str = ""
     milestones: List[Dict[str, Any]] = field(default_factory=list)
     shared_with: List[str] = field(default_factory=list)
+    # Which claims a report may use: provisional | verified_only | review_complete.
+    report_policy: str = "provisional"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -65,6 +67,7 @@ class ProjectMeta:
             "objective": self.objective,
             "milestones": [dict(m) for m in self.milestones],
             "shared_with": list(self.shared_with),
+            "report_policy": self.report_policy,
         }
 
     @classmethod
@@ -79,6 +82,7 @@ class ProjectMeta:
             objective=str(data.get("objective") or ""),
             milestones=[dict(m) for m in data.get("milestones") or [] if isinstance(m, dict)],
             shared_with=[str(p) for p in data.get("shared_with") or [] if _SAFE_ID.match(str(p))],
+            report_policy=str(data.get("report_policy") or "provisional"),
         )
 
 
@@ -238,7 +242,7 @@ class ResearchWorkspace:
 
     def update_meta(self, project_id: str, **changes: Any) -> ProjectMeta:
         """Apply known field changes and persist meta.json."""
-        allowed = {"name", "description", "objective", "milestones", "shared_with"}
+        allowed = {"name", "description", "objective", "milestones", "shared_with", "report_policy"}
         with self._lock:
             meta = self.get_meta(project_id)
             for key, value in changes.items():

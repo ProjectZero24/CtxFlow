@@ -21,12 +21,21 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 from researchos.guardrails import MAX_RESEARCH_RUN_QUERY_CHARS, guard_query
 from researchos.harness import ToolTask
 from researchos.project_store import stable_hash
+from researchos.report_policy import DEFAULT_REPORT_POLICY, select_report_evidence
 from researchos.workspace_views import project_overview
 
 logger = logging.getLogger(__name__)
 
 SELECTORS = ("laya", "rules")
 ACTIVE_STATUSES = frozenset({"running"})
+# Session lifecycle: a session starts running and ends in exactly one terminal
+# status. Terminal statuses never change again (a new session starts instead).
+SESSION_STATUSES = (
+    "running", "done", "waiting_human", "budget_exhausted", "stopped", "failed",
+    "no_progress", "interrupted",
+)
+TERMINAL_STATUSES = frozenset(SESSION_STATUSES) - ACTIVE_STATUSES
+SESSION_TRANSITIONS = {"running": TERMINAL_STATUSES}
 MIN_CLAIMS = 3
 MAX_DATASETS = 10
 MAX_REPORT_INPUTS = 5
@@ -53,6 +62,39 @@ class CoordinatorLimit(CoordinatorError):
 
 class SessionNotFound(CoordinatorError):
     pass
+
+
+def transition_session(session: Dict[str, Any], status: str, reason: str) -> bool:
+    """Move ``session`` to ``status`` if the lifecycle allows it, recording why.
+
+    Returns ``False`` (and leaves the session unchanged) for an invalid
+    transition, for example finishing a session that already ended.
+    """
+    current = str(session.get("status") or "running")
+    if status not in SESSION_STATUSES or status not in SESSION_TRANSITIONS.get(current, frozenset()):
+        logger.warning("Ignoring coordinator transition %s -> %s (%s) for %s",
+                       current, status, reason, session.get("session_id"))
+        return False
+    session["status"] = status
+    session.setdefault("transitions", []).append(
+        {"from": current, "to": status, "reason": reason, "at": time.time()}
+    )
+    return True
+
+
+def session_usage(session: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+    """Budget actually used by a session, next to its limits."""
+    end = session.get("ended_at") or now or time.time()
+    steps = session.get("steps") or []
+    budgets = session.get("budgets") or DEFAULT_BUDGETS
+    return {
+        "steps": len(steps),
+        "max_steps": budgets.get("max_steps"),
+        "research_runs": sum(1 for s in steps if s.get("action") == "research_run"),
+        "max_research_runs": budgets.get("max_research_runs"),
+        "elapsed_minutes": round(max(0.0, end - float(session.get("started_at") or end)) / 60.0, 2),
+        "max_minutes": budgets.get("max_minutes"),
+    }
 
 
 def default_selector_name() -> str:
@@ -130,6 +172,18 @@ def build_snapshot(state: Dict[str, Any], project_id: str) -> Dict[str, Any]:
         1 for run in runs if objective and str(run.get("query") or "").strip() == objective
     )
     counts = overview["counts"]
+    analysis_ids = [a["analysis_id"] for a in analyses if a.get("analysis_id")]
+    chart_ids = [c["chart_id"] for c in charts if c.get("chart_id")]
+    policy = str(project.get("report_policy") or DEFAULT_REPORT_POLICY)
+    selection = _safe(lambda: select_report_evidence(
+        project_id, workspace.get_graph(project_id), topic=objective[:500], policy=policy), None)
+    if selection is not None:
+        report = {**selection.summary(),
+                  "eligibility": selection.eligibility(bool(analysis_ids or chart_ids))}
+    else:
+        report = {"policy": policy, "eligibility": {
+            "eligible": False, "reason": "unavailable",
+            "message": "Report evidence could not be evaluated.", "pending_review": 0}}
     snapshot = {
         "project_id": project_id,
         "objective": objective,
@@ -142,10 +196,11 @@ def build_snapshot(state: Dict[str, Any], project_id: str) -> Dict[str, Any]:
             for s in overview.get("stale_artifacts") or []
         ],
         "datasets": datasets,
-        "analysis_ids": [a["analysis_id"] for a in analyses if a.get("analysis_id")],
-        "chart_ids": [c["chart_id"] for c in charts if c.get("chart_id")],
+        "analysis_ids": analysis_ids,
+        "chart_ids": chart_ids,
         "artifact_ids": [a["artifact_id"] for a in artifacts if a.get("artifact_id")],
         "objective_runs": objective_runs,
+        "report": report,
         "external_search": os.environ.get("RESEARCHOS_EXTERNAL_SEARCH", "auto").strip().lower(),
         "model_enabled": state.get("model_gateway") is not None,
     }
@@ -177,6 +232,7 @@ def snapshot_text(snapshot: Dict[str, Any], history: Sequence[Dict[str, Any]] = 
         f"SOURCES: {counts['sources']}\n"
         f"CLAIMS: {counts['claims']} (accepted {review.get('accepted', 0)}, "
         f"unreviewed {review.get('unreviewed', 0)}, rejected {review.get('rejected', 0)})\n"
+        f"REPORT_POLICY: {(snapshot.get('report') or {}).get('policy', DEFAULT_REPORT_POLICY)}\n"
         f"DATASETS: {counts['datasets']}; ANALYSES: {counts['analyses']}; CHARTS: {counts['charts']}\n"
         f"REPORTS: {counts['artifacts']}; STALE_REPORTS: {len(snapshot['stale_artifacts'])}\n"
         f"EXTERNAL_SEARCH: {snapshot['external_search']}\n"
@@ -209,6 +265,14 @@ class CandidateContext:
     attempted: set = field(default_factory=set)
     research_runs: int = 0
     max_research_runs: int = DEFAULT_BUDGETS["max_research_runs"]
+    # A research run in this session added no claims: more runs have low expected value.
+    low_yield: bool = False
+    # Filled by :func:`rule_candidates`: actions that are needed but cannot run now.
+    blocked: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def _block(ctx: CandidateContext, action: str, reason: str, message: str, **extra: Any) -> None:
+    ctx.blocked.append({"action": action, "status": "blocked", "reason": reason, "message": message, **extra})
 
 
 def _research_query(snapshot: Dict[str, Any], runs_done: int) -> str:
@@ -231,11 +295,16 @@ def _chart_spec(dataset: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def rule_candidates(snapshot: Dict[str, Any], ctx: CandidateContext) -> List[ActionCandidate]:
-    """Eligible actions in priority order; always ends with a ``done`` candidate."""
+    """Eligible actions in priority order; always ends with a ``done`` candidate.
+
+    Actions that are needed but cannot run (for example a report blocked by the
+    review policy, or research blocked by its budget) are recorded in
+    ``ctx.blocked`` with a reason code instead of being offered.
+    """
     pid = snapshot["project_id"]
     objective = snapshot["objective"]
-    review = snapshot["claims_by_review"]
     counts = snapshot["counts"]
+    ctx.blocked.clear()
     out: List[ActionCandidate] = []
 
     def add(candidate: ActionCandidate) -> None:
@@ -261,9 +330,14 @@ def rule_candidates(snapshot: Dict[str, Any], ctx: CandidateContext) -> List[Act
             args={"project_id": pid, "artifact_id": stale["artifact_id"], "refresh_inputs": True}))
 
     claims_short = counts["claims"] < MIN_CLAIMS
-    if ctx.research_runs < ctx.max_research_runs and (
-        claims_short or (snapshot["objective_runs"] == 0 and ctx.research_runs == 0)
-    ):
+    wants_research = claims_short or (snapshot["objective_runs"] == 0 and ctx.research_runs == 0)
+    if wants_research and ctx.research_runs >= ctx.max_research_runs:
+        _block(ctx, "research_run", "budget_max_research_runs",
+               f"The session's research-run budget ({ctx.max_research_runs}) is used up.")
+    elif wants_research and ctx.low_yield:
+        _block(ctx, "research_run", "low_yield",
+               "The last research run added no new claims; another run is unlikely to help.")
+    elif wants_research:
         query = _research_query(snapshot, ctx.research_runs)
         reason = (f"Only {counts['claims']} claim(s) so far; gather evidence for the objective."
                   if claims_short else "The objective has not been researched yet.")
@@ -293,20 +367,35 @@ def rule_candidates(snapshot: Dict[str, Any], ctx: CandidateContext) -> List[Act
             tool="create_chart", args={"project_id": pid, "spec": spec}))
 
     if not snapshot["artifact_ids"]:
-        accepted = review.get("accepted", 0)
-        if review.get("unreviewed", 0) and not accepted:
-            out.append(ActionCandidate(
-                "review_claims", "review_claims",
-                f"{review['unreviewed']} claim(s) need review before a cited report can be drafted.",
-                kind="human", view="evidence"))
-        elif accepted or snapshot["analysis_ids"]:
+        report = snapshot.get("report") or {}
+        policy = report.get("policy") or DEFAULT_REPORT_POLICY
+        verdict = report.get("eligibility") or {}
+        if verdict.get("eligible"):
+            pending = int(report.get("provisional") or 0)
+            rationale = (
+                f"Evidence is ready; compose a cited report ({report.get('claims', 0)} claim(s) from "
+                f"{report.get('sources', 0)} source(s), policy {policy})."
+            )
+            if pending:
+                rationale += f" {pending} unreviewed claim(s) will be flagged as pending verification."
             add(ActionCandidate(
-                "draft_report", "draft_report",
-                "Evidence is ready; compose a cited report from accepted claims, analyses and charts.",
+                "draft_report", "draft_report", rationale,
                 tool="document_compose",
                 args={"project_id": pid, "topic": objective[:500], "template": "literature_review",
                       "analysis_ids": snapshot["analysis_ids"][:MAX_REPORT_INPUTS],
-                      "chart_ids": snapshot["chart_ids"][:MAX_REPORT_INPUTS], "build": True}))
+                      "chart_ids": snapshot["chart_ids"][:MAX_REPORT_INPUTS], "build": True,
+                      "policy": policy}))
+        elif verdict.get("reason") == "review_policy":
+            message = str(verdict.get("message") or "Relevant claims need review.")
+            _block(ctx, "draft_report", "review_policy", message,
+                   pending_review=int(verdict.get("pending_review") or 0), policy=policy)
+            out.append(ActionCandidate(
+                "review_claims", "review_claims",
+                f"{message} Review the prioritized claims in the Evidence view.",
+                kind="human", view="evidence"))
+        else:
+            _block(ctx, "draft_report", str(verdict.get("reason") or "no_evidence"),
+                   str(verdict.get("message") or "There is no evidence to report on yet."), policy=policy)
 
     out.append(ActionCandidate("done", "done", "No further automatic steps are needed.", kind="done"))
     return out
@@ -505,15 +594,20 @@ class CoordinatorManager:
     # -- preview ------------------------------------------------------------
 
     def preview(self, project_id: str, selector: Optional[str] = None) -> Dict[str, Any]:
+        """What the coordinator would do if a session started now (not a session's state)."""
         snapshot = build_snapshot(self.state, project_id)
-        candidates = rule_candidates(snapshot, CandidateContext())
+        ctx = CandidateContext()
+        candidates = rule_candidates(snapshot, ctx)
         selection = self.selector(selector).select(snapshot, candidates)
         return {
             "project_id": project_id,
             "selector": selector or default_selector_name(),
+            "computed_at": time.time(),
             "next": selection.candidate.summary(),
             "selection": selection.to_dict(candidates),
             "candidates": [c.summary() for c in candidates],
+            "blocked": list(ctx.blocked),
+            "report": snapshot.get("report") or {},
             "snapshot": {k: v for k, v in snapshot.items() if k != "datasets"},
         }
 
@@ -541,6 +635,8 @@ class CoordinatorManager:
                 "steps": [],
                 "needs": None,
                 "error": None,
+                "transitions": [],
+                "decision": None,
             }
             active = _Active(session=session, cancel=threading.Event(), token=uuid.uuid4().hex)
             self._active[project_id] = active
@@ -582,7 +678,9 @@ class CoordinatorManager:
 
     @staticmethod
     def _copy(session: Dict[str, Any]) -> Dict[str, Any]:
-        return {**session, "steps": [dict(s) for s in session["steps"]]}
+        return {**session, "steps": [dict(s) for s in session["steps"]],
+                "transitions": [dict(t) for t in session.get("transitions") or []],
+                "usage": session_usage(session)}
 
     def _mark_interrupted(self, session: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
@@ -590,10 +688,11 @@ class CoordinatorManager:
             if active is not None and active.session["session_id"] == session["session_id"]:
                 return self._copy(active.session)
         if session.get("status") in ACTIVE_STATUSES:
-            session = {**session, "status": "interrupted", "stop_reason": "server_restart",
-                       "ended_at": session.get("ended_at") or time.time()}
+            session = {**session, "transitions": list(session.get("transitions") or [])}
+            transition_session(session, "interrupted", "server_restart")
+            session.update(stop_reason="server_restart", ended_at=session.get("ended_at") or time.time())
             self._save(session)
-        return session
+        return {**session, "usage": session_usage(session)}
 
     def get(self, project_id: str, session_id: str) -> Dict[str, Any]:
         with self._lock:
@@ -624,7 +723,10 @@ class CoordinatorManager:
                 error: Optional[str] = None) -> None:
         session = active.session
         with self._lock:
-            session.update(status=status, stop_reason=reason, needs=needs, error=error, ended_at=time.time())
+            if not transition_session(session, status, reason):
+                return
+            session.update(stop_reason=reason, needs=needs, error=error, ended_at=time.time())
+            session["usage"] = session_usage(session)
         self._save(session)
         self._log(session["project_id"], "coordinator_stopped", {
             "session_id": session["session_id"], "status": status, "reason": reason,
@@ -664,17 +766,35 @@ class CoordinatorManager:
 
             snapshot = build_snapshot(self.state, project_id)
             research_runs = sum(1 for s in session["steps"] if s["action"] == "research_run")
+            low_yield = any(
+                s["action"] == "research_run" and s["status"] == "completed" and s.get("claims_added") == 0
+                for s in session["steps"]
+            )
             ctx = CandidateContext(attempted=attempted, research_runs=research_runs,
-                                   max_research_runs=budgets["max_research_runs"])
+                                   max_research_runs=budgets["max_research_runs"], low_yield=low_yield)
             candidates = rule_candidates(snapshot, ctx)
             selection = selector.select(snapshot, candidates, session["steps"])
             chosen = selection.candidate
+            decision = {**selection.to_dict(candidates), "blocked": list(ctx.blocked),
+                        "report": snapshot.get("report") or {}, "digest": snapshot["digest"],
+                        "at": time.time()}
+            with self._lock:
+                session["decision"] = decision
             if selection.stop:
                 return self._finish(active, "done", "laya_stop")
             if chosen.kind == "done":
+                reasons = {b["reason"] for b in ctx.blocked}
+                if reasons & {"budget_max_research_runs", "low_yield"}:
+                    # Work remains but cannot run: say so instead of reporting "done".
+                    exhausted = "budget_max_research_runs" in reasons
+                    needs = {"kind": "blocked", "view": "overview", "blocked": list(ctx.blocked),
+                             "message": "; ".join(b["message"] for b in ctx.blocked)}
+                    return self._finish(active, "budget_exhausted" if exhausted else "no_progress",
+                                        "max_research_runs" if exhausted else "low_yield", needs=needs)
                 return self._finish(active, "done", "nothing_to_do")
             if chosen.kind == "human":
-                needs = {"kind": chosen.action, "message": chosen.rationale, "view": chosen.view}
+                needs = {"kind": chosen.action, "message": chosen.rationale, "view": chosen.view,
+                         "blocked": list(ctx.blocked)}
                 return self._finish(active, "waiting_human", chosen.action, needs=needs)
             if active.cancel.is_set():
                 return self._finish(active, "stopped", "stop_requested")
@@ -701,6 +821,7 @@ class CoordinatorManager:
                 "args": {k: v for k, v in chosen.args.items() if k != "project_id"},
                 "rationale": chosen.rationale,
                 "selection": selection.to_dict(candidates),
+                "blocked": list(ctx.blocked),
                 "status": "failed" if error else "completed",
                 "error": str(error)[:500] if error else None,
                 "result": _summarize(chosen.tool, data),
@@ -708,9 +829,11 @@ class CoordinatorManager:
                 "duration_ms": round((time.time() - started) * 1000, 1),
                 "digest_before": snapshot["digest"],
                 "digest_after": after["digest"],
+                "claims_added": after["counts"]["claims"] - snapshot["counts"]["claims"],
             }
             with self._lock:
                 session["steps"].append(step)
+                session["usage"] = session_usage(session)
             self._save(session)
             self._log(project_id, "coordinator_step", {
                 "session_id": session["session_id"], "n": step_no, "action": chosen.action,
@@ -735,12 +858,15 @@ __all__ = [
     "CoordinatorManager",
     "LayaActionSelector",
     "RuleSelector",
+    "SESSION_STATUSES",
     "Selection",
     "SessionNotFound",
     "build_snapshot",
     "default_selector_name",
     "normalize_budgets",
     "rule_candidates",
+    "session_usage",
     "snapshot_digest",
     "snapshot_text",
+    "transition_session",
 ]

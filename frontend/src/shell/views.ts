@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Archive,
+  BookOpen,
   FileText,
   History,
   LayoutDashboard,
@@ -9,11 +10,12 @@ import {
   MessageSquare,
   Network,
   Table,
+  Telescope,
   Workflow,
 } from "lucide-react";
 
 export type View =
-  | "overview" | "coordinator" | "sources" | "evidence" | "graph"
+  | "overview" | "coordinator" | "sources" | "reader" | "gaps" | "evidence" | "graph"
   | "memory" | "chat" | "data" | "reports" | "activity";
 
 export interface ViewDef {
@@ -28,6 +30,8 @@ export const VIEWS: ViewDef[] = [
   { id: "coordinator", label: "Coordinator", hint: "Preview and run the next research steps", icon: Workflow },
   { id: "activity", label: "Activity", hint: "Decisions, experiments and changes over time", icon: History },
   { id: "sources", label: "Sources", hint: "Documents, DOIs and the bibliography", icon: Library },
+  { id: "reader", label: "Reader", hint: "Read a paper with its claims highlighted and gaps marked", icon: BookOpen },
+  { id: "gaps", label: "Gaps", hint: "Research gaps: conflicts, stated limitations, uncovered questions", icon: Telescope },
   { id: "evidence", label: "Evidence", hint: "Review extracted claims and their provenance", icon: ListChecks },
   { id: "graph", label: "Graph", hint: "Explore project knowledge", icon: Network },
   { id: "memory", label: "Memory", hint: "Durable memory by tier", icon: Archive },
@@ -40,7 +44,7 @@ export const VIEW_BY_ID = Object.fromEntries(VIEWS.map((v) => [v.id, v])) as Rec
 
 export const VIEW_GROUPS: { label: string; views: View[] }[] = [
   { label: "Project", views: ["overview", "coordinator", "activity"] },
-  { label: "Literature", views: ["sources"] },
+  { label: "Literature", views: ["sources", "reader", "gaps"] },
   { label: "Knowledge", views: ["evidence", "graph", "memory"] },
   { label: "Data", views: ["data"] },
   { label: "Documents", views: ["reports"] },

@@ -414,6 +414,9 @@ class SourceRecord:
         }
         if self.excerpts:
             data["claims"] = [dict(item) for item in self.excerpts]
+        if self.access_status == "full_text" and self.text:
+            # Stored for the paper reader only; excerpt spans index into it.
+            data["source_text"] = self.text
         return data
 
 

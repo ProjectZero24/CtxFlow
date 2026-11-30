@@ -70,6 +70,8 @@ from researchos.activity import ActivityLog
 from researchos.orchestration.research_tasks import ResearchLimits
 from researchos.orchestration.turn_router import RouteDecision, decide_route
 from researchos.orchestration.workflow import synthesis_capable, build_orchestrator
+from researchos.claim_similarity import configure_claim_similarity
+from researchos.source_text import configure_source_texts
 from researchos.graph_backend import PostgresGraphBackend, graph_backend_choice
 from researchos.persistence import ResearchWorkspace, new_run_id, sanitize_project_id
 from researchos.pipeline import make_router, redact_secrets
@@ -309,6 +311,13 @@ def create_app(
                 injected_ctxflow=ctxflow, graph_backend=graph_backend
             )
         state["workspace"] = workspace
+        # Claim near-duplicate detection: embeddings in pgvector next to the
+        # project graph when it lives in PostgreSQL, else in-process.
+        state["claim_similarity"] = configure_claim_similarity(graph_backend)
+        # Source texts for the paper reader live beside the graph, not in it.
+        state["source_texts"] = configure_source_texts(
+            Path(workspace.data_dir) if workspace.persist else None
+        )
 
         # 1b. Resolve the default CtxFlow (used for legacy /api/chat)
         if ctxflow is None:
@@ -534,7 +543,10 @@ def create_app(
                 workstation_tempdir = tempfile.TemporaryDirectory(prefix="researchos-workstation-")
                 workstation_root = Path(workstation_tempdir.name)
             workstation = Workstation(workstation_root)
-        workstation.register_skills(skill_registry, graph_for=workspace.get_graph, llm=llm)
+        workstation.register_skills(
+            skill_registry, graph_for=workspace.get_graph, llm=llm,
+            policy_for=lambda project_id: workspace.get_meta(project_id).report_policy,
+        )
         if not skill_registry.has_skill("research_run"):
             skill_registry.register_function(
                 name="research_run",
@@ -569,7 +581,7 @@ def create_app(
                 ctxflow=ctxflow, literature_search=lit_search, llm=llm
             )
             reader = ReaderAgent(
-                ctxflow=ctxflow, paper_reader=paper_reader, llm=llm
+                ctxflow=ctxflow, paper_reader=paper_reader, llm=llm, project_id="default"
             )
             synthesizer = SynthesizerAgent(ctxflow=ctxflow, llm=llm)
             critic = CriticAgent(ctxflow=ctxflow, llm=llm)

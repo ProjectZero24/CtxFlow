@@ -11,7 +11,10 @@ export interface ProjectMeta {
   objective?: string;
   milestones?: Milestone[];
   shared_with?: string[];
+  report_policy?: ReportPolicy;
 }
+
+export type ReportPolicy = "provisional" | "verified_only" | "review_complete";
 
 export interface Milestone {
   id: string;
@@ -51,12 +54,35 @@ export interface CoordinatorSelection {
   candidates: string[];
 }
 
+export interface CoordinatorBlocked {
+  action: string;
+  status: "blocked";
+  reason: string;
+  message: string;
+  pending_review?: number;
+  policy?: ReportPolicy;
+}
+
+export interface CoordinatorReport {
+  policy: ReportPolicy;
+  sources?: number;
+  claims?: number;
+  accepted?: number;
+  provisional?: number;
+  relevant_unreviewed?: number;
+  excluded_unreviewed?: number;
+  eligibility: { eligible: boolean; reason: string; message: string; pending_review?: number };
+}
+
 export interface CoordinatorPreview {
   project_id: string;
   selector: CoordinatorSelector;
+  computed_at?: number;
   next: CoordinatorCandidate;
   selection: CoordinatorSelection;
   candidates: CoordinatorCandidate[];
+  blocked?: CoordinatorBlocked[];
+  report?: CoordinatorReport;
   snapshot: Record<string, unknown>;
 }
 
@@ -64,6 +90,15 @@ export interface CoordinatorBudgets {
   max_steps: number;
   max_minutes: number;
   max_research_runs: number;
+}
+
+export interface CoordinatorUsage {
+  steps: number;
+  max_steps: number;
+  research_runs: number;
+  max_research_runs: number;
+  elapsed_minutes: number;
+  max_minutes: number;
 }
 
 export interface CoordinatorStep {
@@ -74,6 +109,7 @@ export interface CoordinatorStep {
   args: Record<string, unknown>;
   rationale: string;
   selection: CoordinatorSelection;
+  blocked?: CoordinatorBlocked[];
   status: "completed" | "failed";
   error: string | null;
   result: Record<string, unknown> | null;
@@ -81,6 +117,7 @@ export interface CoordinatorStep {
   duration_ms: number;
   digest_before: string;
   digest_after: string;
+  claims_added?: number;
 }
 
 export interface CoordinatorSession {
@@ -93,8 +130,11 @@ export interface CoordinatorSession {
   started_at: number;
   ended_at: number | null;
   steps: CoordinatorStep[];
-  needs: { kind: string; message: string; view: string | null } | null;
+  needs: { kind: string; message: string; view: string | null; blocked?: CoordinatorBlocked[] } | null;
   error: string | null;
+  usage?: CoordinatorUsage;
+  transitions?: { from: string; to: string; reason: string; at: number }[];
+  decision?: (CoordinatorSelection & { blocked: CoordinatorBlocked[]; report: CoordinatorReport; at: number }) | null;
 }
 
 export interface ProjectOverview {
@@ -110,6 +150,13 @@ export interface ProjectOverview {
 }
 
 export type ReviewStatus = "accepted" | "rejected" | "unreviewed";
+export type PriorityTier = "high" | "medium" | "low";
+
+export interface ReviewPriority {
+  tier: PriorityTier | "none";
+  score: number;
+  reasons: string[];
+}
 
 export interface ClaimSummary {
   claim_id: string;
@@ -123,9 +170,15 @@ export interface ClaimSummary {
   page?: number | null;
   section?: string | null;
   source_ids: string[];
+  source_count?: number;
   source_title: string;
   reviewed_at?: number | null;
   timestamp: number;
+  extraction_count?: number;
+  resolution?: "created_new" | "matched_existing" | "possible_duplicate";
+  possible_duplicate_of?: string | null;
+  review_conflict?: string[];
+  review_priority?: ReviewPriority;
 }
 
 export interface ClaimList {
@@ -134,6 +187,35 @@ export interface ClaimList {
   offset: number;
   limit: number;
   review_counts: Record<ReviewStatus, number>;
+  priority_counts?: Record<PriorityTier, number>;
+}
+
+export interface ReviewQueue {
+  items: (ClaimSummary & { duplicates: ClaimSummary[] })[];
+  total: number;
+  claims: number;
+  priority_counts: Record<PriorityTier, number>;
+}
+
+export interface BatchReviewResult {
+  decision: ReviewStatus;
+  updated: string[];
+  errors: Record<string, string>;
+}
+
+export interface GraphQualityIssue {
+  code: string;
+  severity: "error" | "warning" | "info";
+  message: string;
+  count: number;
+  examples: string[];
+}
+
+export interface GraphQuality {
+  project_id: string;
+  healthy: boolean;
+  metrics: Record<string, number | string[] | Record<string, number>>;
+  issues: GraphQualityIssue[];
 }
 
 export interface RelatedClaim {
@@ -170,6 +252,93 @@ export interface SourceRecord {
   claim_count: number;
   provider?: string;
   version: number;
+}
+
+export type HighlightKind = "contested" | "stated_gap" | "corroborated" | "single_source" | "rejected";
+export type CueKind = "limitation" | "open_question" | "future_work";
+
+export interface ClaimLocation {
+  start: number;
+  end: number;
+  match: "span" | "exact" | "normalized" | "approximate";
+  score?: number;
+}
+
+export interface PaperClaim extends ClaimSummary {
+  highlight: HighlightKind;
+  gap_cue: CueKind | null;
+  relations: { contradicts: number; supports: number; qualifies: number };
+  location: ClaimLocation | null;
+}
+
+export interface PaperHighlight extends ClaimLocation {
+  claim_id: string;
+  kind: HighlightKind;
+  review_status: ReviewStatus;
+}
+
+export interface GapCue {
+  start: number;
+  end: number;
+  kind: CueKind;
+  cue: string;
+}
+
+export type GapKind =
+  | "conflict" | "author_stated" | "objective_coverage"
+  | "uncorroborated" | "untested_hypothesis" | "shallow_evidence";
+
+export interface ResearchGap {
+  gap_id: string;
+  kind: GapKind;
+  severity: "high" | "medium" | "low";
+  title: string;
+  detail: string;
+  claim_ids: string[];
+  source_ids: string[];
+  evidence: {
+    claim_id: string | null;
+    text: string;
+    source_id: string | null;
+    source_title: string;
+    review_status?: ReviewStatus;
+  }[];
+  suggestion: string;
+  cue_kind?: CueKind;
+  term?: string;
+}
+
+export interface ResearchGaps {
+  project_id: string;
+  objective: string;
+  gaps: ResearchGap[];
+  total: number;
+  counts: Record<GapKind, number>;
+  severity_counts: Record<"high" | "medium" | "low", number>;
+}
+
+export interface PaperView {
+  project_id: string;
+  source: {
+    source_id: string;
+    title: string;
+    authors: string[];
+    year?: number | null;
+    doi?: string | null;
+    arxiv_id?: string | null;
+    url?: string | null;
+    access_status?: string | null;
+  };
+  text_available: boolean;
+  text_kind: "abstract" | "excerpts" | "content" | "full_text" | null;
+  text: string;
+  truncated: boolean;
+  sections: { title: string; page?: number | null; start: number; body_start: number; end: number }[];
+  claims: PaperClaim[];
+  highlights: PaperHighlight[];
+  cues: GapCue[];
+  gaps: ResearchGap[];
+  stats: Record<string, number>;
 }
 
 export interface IngestorInfo {

@@ -45,6 +45,8 @@ def _snapshot(**overrides):
         "external_search": "off",
         "model_enabled": False,
         "digest": "d",
+        "report": {"policy": "provisional", "sources": 1, "claims": 5, "provisional": 4,
+                   "eligibility": {"eligible": True, "reason": "ok", "pending_review": 4}},
     }
     snapshot.update(overrides)
     return snapshot
@@ -111,14 +113,40 @@ def test_second_research_run_uses_the_next_milestone():
     assert candidate.args["query"] == "Quantum annealing for retrieval — Baseline"
 
 
-def test_review_checkpoint_and_draft_report():
-    review = rule_candidates(_snapshot(claims_by_review={"accepted": 0, "unreviewed": 5, "rejected": 0}),
-                             CandidateContext())
+def test_report_gate_uses_the_policy_and_relevant_claims_and_lists_blockers():
+    blocked_report = {
+        "policy": "verified_only", "sources": 0, "claims": 0, "provisional": 0,
+        "eligibility": {"eligible": False, "reason": "review_policy", "pending_review": 5,
+                        "message": "No relevant claim has been accepted yet; 5 relevant claim(s) await "
+                                   "review (report policy: verified_only)."},
+    }
+    ctx = CandidateContext()
+    review = rule_candidates(_snapshot(report=blocked_report), ctx)
     assert (review[0].action, review[0].kind, review[0].view) == ("review_claims", "human", "evidence")
-    draft = rule_candidates(_snapshot(analysis_ids=["an-1"], chart_ids=["ch-1"]), CandidateContext())
-    assert draft[0].action == "draft_report"
+    assert "draft_report" not in [c.action for c in review]
+    [blocker] = ctx.blocked
+    assert (blocker["action"], blocker["status"], blocker["reason"], blocker["pending_review"]) == (
+        "draft_report", "blocked", "review_policy", 5)
+
+    ready = {"policy": "provisional", "sources": 1, "claims": 5, "provisional": 4,
+             "eligibility": {"eligible": True, "reason": "ok", "pending_review": 4}}
+    draft = rule_candidates(_snapshot(report=ready, analysis_ids=["an-1"], chart_ids=["ch-1"]),
+                            CandidateContext())
+    assert draft[0].action == "draft_report" and draft[0].kind == "auto"
     assert draft[0].args["analysis_ids"] == ["an-1"] and draft[0].args["chart_ids"] == ["ch-1"]
-    assert rule_candidates(_snapshot(artifact_ids=["art-1"]), CandidateContext())[0].action == "done"
+    assert draft[0].args["policy"] == "provisional"
+    assert "4 unreviewed claim(s) will be flagged" in draft[0].rationale
+    assert rule_candidates(_snapshot(report=ready, artifact_ids=["art-1"]), CandidateContext())[0].action == "done"
+
+
+def test_research_blockers_name_the_budget_or_low_yield():
+    snapshot = _snapshot(counts={**_snapshot()["counts"], "claims": 0}, artifact_ids=["art-1"])
+    ctx = CandidateContext(research_runs=2, max_research_runs=2)
+    rule_candidates(snapshot, ctx)
+    assert [(b["action"], b["reason"]) for b in ctx.blocked] == [("research_run", "budget_max_research_runs")]
+    ctx = CandidateContext(research_runs=1, low_yield=True)
+    assert "research_run" not in [c.action for c in rule_candidates(snapshot, ctx)]
+    assert ctx.blocked[0]["reason"] == "low_yield"
 
 
 def test_budgets_are_clamped():
@@ -268,7 +296,8 @@ def test_end_to_end_objective_to_cited_report(client):
     assert first["status"] == "waiting_human" and first["needs"]["view"] == "overview"
     assert first["steps"] == []
 
-    client.patch("/api/projects/coord", json={"objective": "Quantum annealing for sparse retrieval"})
+    client.patch("/api/projects/coord", json={"objective": "Quantum annealing for sparse retrieval",
+                                              "report_policy": "verified_only"})
     ingest = client.post("/api/papers/ingest", json={
         "project_id": "coord", "title": "Quantum annealing for retrieval", "abstract": ABSTRACT,
         "authors": ["A. Author"], "year": 2024})
@@ -279,11 +308,16 @@ def test_end_to_end_objective_to_cited_report(client):
 
     preview = client.get("/api/projects/coord/coordinator/next").json()
     assert preview["next"]["action"] == "research_run" and preview["selection"]["selector"] == "rules"
+    assert [(b["action"], b["reason"]) for b in preview["blocked"]] == [("draft_report", "review_policy")]
 
     second = _wait(client, _start(client))
     assert [s["action"] for s in second["steps"]] == ["research_run", "analyze_dataset", "create_chart"]
     assert all(s["status"] == "completed" for s in second["steps"]), second["steps"]
     assert second["status"] == "waiting_human" and second["needs"]["kind"] == "review_claims"
+    assert second["needs"]["blocked"][0]["reason"] == "review_policy"
+    assert [t["to"] for t in second["transitions"]] == ["waiting_human"]
+    assert second["decision"]["chosen"] == "review_claims"
+    assert second["usage"]["steps"] == 3 and second["usage"]["research_runs"] == 1
     assert second["steps"][0]["result"]["run_id"]
     assert "cancel_token" not in second["steps"][0]["args"]
 
@@ -337,12 +371,32 @@ def test_repeated_failures_end_the_session(tmp_path, env):
     assert "search backend down" in session["error"]
 
 
+def test_provisional_policy_drafts_without_waiting_for_review(client):
+    _project(client, objective="Quantum annealing for sparse retrieval")
+    ingest = client.post("/api/papers/ingest", json={
+        "project_id": "coord", "title": "Quantum annealing for retrieval", "abstract": ABSTRACT,
+        "authors": ["A. Author"], "year": 2024})
+    assert ingest.status_code == 200, ingest.text
+
+    session = _wait(client, _start(client))
+    assert session["steps"][-1]["action"] == "draft_report", session["steps"]
+    assert session["status"] == "done"
+    artifact = client.get(f"/api/artifacts/{session['steps'][-1]['result']['artifact_id']}",
+                          params={"project_id": "coord"}).json()
+    spec = artifact.get("spec") or (artifact.get("versions") or [{}])[-1].get("spec") or {}
+    headings = [s["heading"] for s in spec.get("sections", [])]
+    assert "Pending verification" in headings, headings
+
+
 def test_no_progress_ends_the_session(tmp_path, env):
     with _stub_client(tmp_path, lambda project_id, query, **_: {"success": True, "status": "ok"}) as client:
         _project(client, objective="Sparse retrieval")
         client.post("/api/projects/coord/milestones", json={"title": "Baseline", "due": "2030-01-01"})
         session = _wait(client, _start(client))
-    assert session["status"] == "no_progress" and len(session["steps"]) == 2
+    # A research run that adds no claims is not repeated with a reworded query.
+    assert session["status"] == "no_progress" and session["stop_reason"] == "low_yield"
+    assert len(session["steps"]) == 1 and session["steps"][0]["claims_added"] == 0
+    assert {b["reason"] for b in session["needs"]["blocked"]} >= {"low_yield"}
 
 
 def test_stop_cancels_a_running_step_and_blocks_a_second_session(tmp_path, env):

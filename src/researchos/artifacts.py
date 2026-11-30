@@ -30,6 +30,7 @@ from pydantic import Field, ValidationError
 from researchos.analytics import AnalysisEngine, AnalyticsError, _Strict, _validation_message
 from researchos.charts import ChartEngine, ChartError
 from researchos.project_store import ProjectStore, StoreError, canonical_json, safe_key, slugify, stable_hash
+from researchos.report_policy import normalize_policy, select_report_evidence
 from researchos.sources import (
     SOURCE_NODE_TYPES,
     SourceError,
@@ -935,6 +936,19 @@ class ArtifactEngine:
         records.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
         return records
 
+    def cited_claim_ids(self, project_id: str) -> set:
+        """Ids referenced by claim blocks or citations in the project's reports."""
+        cited: set = set()
+        for directory in self.store.list_subdirs(self._dir(project_id)):
+            record = self.store.read_json(directory / "record.json")
+            spec = record.get("spec") if isinstance(record, dict) else None
+            for section in (spec or {}).get("sections") or []:
+                for block in section.get("blocks") or []:
+                    if block.get("claim_id"):
+                        cited.add(str(block["claim_id"]))
+                    cited.update(str(c) for c in block.get("citations") or [])
+        return cited
+
     def create(
         self,
         project_id: str,
@@ -1215,13 +1229,6 @@ def canonical_copy(value: Any) -> Any:
 # Composition from workspace evidence
 # ---------------------------------------------------------------------------
 
-_WORD = re.compile(r"[a-z0-9]{3,}")
-_STOP = frozenset("the and for with that this from are was were has have been into using use our their its".split())
-
-
-def _tokens(text: str) -> set:
-    return {w for w in _WORD.findall((text or "").lower()) if w not in _STOP}
-
 
 def _draft_synthesis(llm: Any, topic: str, evidence: List[Tuple[str, str]]) -> Tuple[Optional[str], Optional[str]]:
     """Ask System 2 for prose citing only supplied ids; reject anything else."""
@@ -1265,43 +1272,49 @@ def compose_report_spec(
     chart_ids: Sequence[str] = (),
     llm: Any = None,
     formats: Optional[List[str]] = None,
+    policy: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
-    """Build a document spec from workspace evidence (sources, claims, analyses, charts)."""
+    """Build a document spec from workspace evidence (sources, claims, analyses, charts).
+
+    ``policy`` (see :mod:`researchos.report_policy`) decides which claims are
+    used; a report the policy does not allow raises :class:`ArtifactError`.
+    """
     if template not in TEMPLATES:
         raise ArtifactError(f"template must be one of {sorted(TEMPLATES)}.")
+    try:
+        policy = normalize_policy(policy)
+    except ValueError as exc:
+        raise ArtifactError(str(exc)) from None
     max_sources = max(1, min(int(max_sources), 50))
     max_claims_per_source = max(1, min(int(max_claims_per_source), 30))
-    warnings: List[str] = []
-    nodes = [n for n in graph.graph.all_nodes()
-             if str((n.metadata or {}).get("project_id") or project_id) == project_id]
-    papers = [n for n in nodes if n.node_type in SOURCE_NODE_TYPES]
-    claims_by_source: Dict[str, List[Any]] = {}
-    for node in nodes:
-        if node.node_type in SOURCE_NODE_TYPES or node.node_type == "note":
-            continue
-        if (node.metadata or {}).get("review_status") == "rejected":
-            continue
-        for source_id in claim_sources(graph, node.id):
-            claims_by_source.setdefault(source_id, []).append(node)
-    topic_tokens = _tokens(topic)
-
-    def score(paper: Any) -> float:
-        if not topic_tokens:
-            return 0.0
-        text = paper.content + " " + " ".join(c.content for c in claims_by_source.get(paper.id, []))
-        return len(topic_tokens & _tokens(text)) / len(topic_tokens)
-
-    ranked = sorted(papers, key=lambda p: (-score(p), p.timestamp, p.id))
-    if topic_tokens:
-        relevant = [p for p in ranked if score(p) > 0]
-        if not relevant:
-            warnings.append("No source matched the topic; including the most recent sources instead.")
-            relevant = ranked
-        ranked = relevant
-    selected = ranked[:max_sources]
+    selection = select_report_evidence(
+        project_id, graph, topic=topic, policy=policy,
+        max_sources=max_sources, max_claims_per_source=max_claims_per_source,
+    )
+    warnings: List[str] = list(selection.warnings)
+    selected = selection.sources
     if not selected and not analysis_ids and not chart_ids:
+        verdict = selection.eligibility(False)
+        if verdict["reason"] == "review_policy":
+            raise ArtifactError(verdict["message"])
         raise ArtifactError("The project has no sources, analyses or charts to report on.")
+    verdict = selection.eligibility(bool(analysis_ids or chart_ids))
+    if not verdict["eligible"]:
+        raise ArtifactError(verdict["message"])
 
+    provisional = selection.provisional_ids
+    policy_note = {
+        "provisional": (
+            "Accepted and unreviewed claims are both used; unreviewed claims are labelled as pending "
+            "verification and have not been checked by a researcher."
+        ),
+        "verified_only": (
+            "Only claims accepted in review are used"
+            + (f"; {len(selection.excluded_unreviewed)} relevant unreviewed claim(s) were left out."
+               if selection.excluded_unreviewed else ".")
+        ),
+        "review_complete": "Every relevant claim was reviewed before drafting; only accepted claims are used.",
+    }[policy]
     label = TEMPLATES[template]["label"].lower()
     sections: List[Dict[str, Any]] = [{
         "heading": "Scope",
@@ -1310,35 +1323,33 @@ def compose_report_spec(
             "text": (
                 f"This {label} draws on {len(selected)} source(s) from project workspace {project_id}"
                 f"{' on: ' + topic if topic else ''}. Quoted statements are claims extracted from the cited "
-                "sources and are labelled with their origin and review status; unreviewed claims have not "
-                "been checked by a researcher. Numbers in tables and figures come from the analytics engine."
+                "sources and are labelled with their origin and review status. "
+                f"Report policy: {policy}. {policy_note} "
+                "Numbers in tables and figures come from the analytics engine."
             ),
         }],
     }]
     evidence: List[Tuple[str, str]] = []
-    contested: List[Dict[str, Any]] = []
+    contested: List[Dict[str, Any]] = [
+        {"type": "claim", "claim_id": c.id, "note": f"Status: {node_status(c)}."} for c in selection.contested
+    ]
     if selected:
         sections.append({"heading": "Evidence by source", "blocks": []})
     for paper in selected:
         meta = paper.metadata or {}
-        claims = sorted(claims_by_source.get(paper.id, []), key=lambda c: (c.timestamp, c.id))
-        active = [c for c in claims if node_status(c) == "active"]
-        inactive = [c for c in claims if node_status(c) != "active"]
+        active = selection.claims.get(paper.id, [])
         blocks: List[Dict[str, Any]] = []
         byline = ", ".join(str(a) for a in (meta.get("authors") or [])[:4]) or "Unknown authors"
         blocks.append({"type": "paragraph", "text": f"{byline} ({meta.get('year') or 'n.d.'}).",
                        "citations": [paper.id]})
-        for claim in active[:max_claims_per_source]:
+        for claim in active:
             blocks.append({"type": "claim", "claim_id": claim.id})
             evidence.append((claim.id, claim.content))
-        if not active:
+        if not active and policy == "provisional":
             evidence.append((paper.id, paper.content[:400]))
-        if len(active) > max_claims_per_source:
-            warnings.append(f"{len(active) - max_claims_per_source} claim(s) from {paper.id} omitted.")
-        contested.extend({"type": "claim", "claim_id": c.id, "note": f"Status: {node_status(c)}."} for c in inactive[:3])
         sections.append({"heading": str(meta.get("title") or paper.id)[:200], "level": 2, "blocks": blocks})
 
-    generated_by = {"composer": "deterministic-v1"}
+    generated_by = {"composer": "deterministic-v1", "report_policy": policy}
     if llm is not None and evidence:
         prose, warning = _draft_synthesis(llm, topic, evidence)
         if prose:
@@ -1355,6 +1366,15 @@ def compose_report_spec(
         blocks = [{"type": "table", "analysis_id": a} for a in analysis_ids]
         blocks += [{"type": "figure", "chart_id": c} for c in chart_ids]
         sections.append({"heading": "Quantitative results", "blocks": blocks})
+    if provisional:
+        sections.append({"heading": "Pending verification", "blocks": [{
+            "type": "paragraph",
+            "text": (
+                f"{len(provisional)} claim(s) in this report have not been reviewed yet and are used "
+                "provisionally. Review them in the Evidence view, or set the project's report policy to "
+                "verified_only to draft from accepted claims only."
+            ),
+        }]})
     sections.append({"heading": "Limitations", "blocks": [{
         "type": "paragraph",
         "text": (

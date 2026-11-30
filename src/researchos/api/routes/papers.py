@@ -28,7 +28,9 @@ from researchos.api.schemas import (
     TraceStepResponse,
 )
 from researchos.api.graph_revision import bump_graph_revision, get_graph_revision
+from researchos.claim_identity import ClaimIndex, ingest_claim
 from researchos.claims import SENTENCE_SPLIT_VERSION, claim_provenance
+from researchos.graph_quality import graph_quality
 from researchos.demo import seed_demo_corpus
 from researchos.ingest import (
     MAX_INGEST_BYTES,
@@ -40,7 +42,8 @@ from researchos.persistence import sanitize_project_id
 from researchos.project_store import ProjectStore, sha256_bytes
 from researchos.skills import literature_search
 from researchos.skills.paper_reader import PaperReaderSkill, PaperSection
-from researchos.sources import SOURCE_NODE_TYPES, identity_key
+from researchos.sources import find_source
+from researchos.source_text import remember_source_text
 
 logger = logging.getLogger(__name__)
 
@@ -108,19 +111,11 @@ def _log(project_id: str, kind: str, data: Dict[str, Any]) -> None:
         log.record(project_id, kind, data)
 
 
-def _find_identity(ctxflow: Any, doi: str, arxiv_id: str) -> Optional[str]:
-    """Return an existing source node with the same DOI or arXiv identity."""
-    wanted = {key for key in (identity_key("doi", doi), identity_key("arxiv", arxiv_id)) if key}
-    if not wanted:
-        return None
-    for node in ctxflow.graph.all_nodes():
-        if node.node_type not in SOURCE_NODE_TYPES:
-            continue
-        metadata = node.metadata or {}
-        keys = {identity_key("doi", metadata.get("doi")), identity_key("arxiv", metadata.get("arxiv_id"))}
-        if wanted & keys:
-            return node.id
-    return None
+def _find_identity(
+    ctxflow: Any, doi: str, arxiv_id: str, url: str = "", title: str = "", year: Any = None
+) -> Optional[str]:
+    """Return an existing source with the same DOI, arXiv id, URL or title and year."""
+    return find_source(ctxflow, doi=doi, arxiv_id=arxiv_id, url=url, title=title, year=year)
 
 
 @router.post("/demo/seed", response_model=DemoSeedResponse)
@@ -152,7 +147,9 @@ async def ingest_paper(request: PaperIngestRequest) -> PaperIngestResponse:
     """Ingest a paper into the knowledge graph."""
     ctxflow = _resolve_ctxflow(request.project_id)
 
-    existing = _find_identity(ctxflow, request.doi, request.arxiv_id)
+    existing = _find_identity(
+        ctxflow, request.doi, request.arxiv_id, request.url, request.title, request.year
+    )
     if existing is not None:
         return PaperIngestResponse(
             success=True,
@@ -160,7 +157,8 @@ async def ingest_paper(request: PaperIngestRequest) -> PaperIngestResponse:
             project_id=request.project_id,
             status="duplicate",
             duplicate_of=existing,
-            message="A source with the same DOI/arXiv identity is already in this project.",
+            message="A source with the same identity (DOI, arXiv id, URL or title and year) "
+            "is already in this project.",
         )
 
     try:
@@ -195,20 +193,28 @@ async def ingest_paper(request: PaperIngestRequest) -> PaperIngestResponse:
         # Ingest claims from abstract/content
         claim_ids: list = []
         text_to_process = request.abstract or request.content
+        if request.abstract and request.content:
+            remember_source_text(request.project_id, paper_node_id, kind="content",
+                                 sections=[("Abstract", request.abstract, None), ("", request.content, None)])
+        elif text_to_process:
+            remember_source_text(request.project_id, paper_node_id,
+                                 kind="abstract" if request.abstract else "content", text=text_to_process)
 
         if text_to_process:
             text_hash = sha256_bytes(text_to_process.encode("utf-8"))
             sentences = re.split(r'(?<=[.!?])\s+', text_to_process)
+            index = ClaimIndex(ctxflow, request.project_id)
             for sentence in sentences:
                 sentence = sentence.strip()
                 if len(sentence) < 20:
                     continue
 
-                claim_id = ctxflow.ingest(
-                    content=sentence[:500],
+                resolution = ingest_claim(
+                    ctxflow,
+                    content=sentence,
                     node_type="claim",
                     source_id=paper_node_id,
-                    relation_type="extracted_from",
+                    project_id=request.project_id,
                     tags=paper_tags,
                     metadata={
                         "project_id": request.project_id,
@@ -222,8 +228,10 @@ async def ingest_paper(request: PaperIngestRequest) -> PaperIngestResponse:
                         ),
                     },
                     check_contradictions=True,
+                    index=index,
                 )
-                claim_ids.append(claim_id)
+                if resolution.claim_id not in claim_ids:
+                    claim_ids.append(resolution.claim_id)
 
         contradictions = max(
             0, _superseded_count(ctxflow) - superseded_before
@@ -381,15 +389,19 @@ async def upload_paper(
         },
         check_contradictions=False,
     )
+    remember_source_text(project_id, paper_node_id, kind="full_text",
+                         sections=[(s.title, s.text, s.page) for s in result.sections])
 
     claim_ids = []
+    index = ClaimIndex(ctxflow, project_id)
     for claim in extracted:
         claim_tags = paper_tags | set(claim.tags)
-        claim_id = ctxflow.ingest(
-            content=claim.text[:500],
+        resolution = ingest_claim(
+            ctxflow,
+            content=claim.text,
             node_type=claim.claim_type,
             source_id=paper_node_id,
-            relation_type="extracted_from",
+            project_id=project_id,
             tags=claim_tags,
             metadata={
                 "project_id": project_id,
@@ -405,8 +417,10 @@ async def upload_paper(
                 ),
             },
             check_contradictions=True,
+            index=index,
         )
-        claim_ids.append(claim_id)
+        if resolution.claim_id not in claim_ids:
+            claim_ids.append(resolution.claim_id)
 
     contradictions = max(0, _superseded_count(ctxflow) - superseded_before)
     _save_graph(project_id)
@@ -452,6 +466,19 @@ async def upload_paper(
 # ---------------------------------------------------------------------------
 # Graph Data
 # ---------------------------------------------------------------------------
+
+@router.get("/graph/quality")
+async def graph_quality_report(project_id: str = "default") -> dict:
+    """Integrity issues and quality metrics (duplicates, provenance, conflicts, review backlog)."""
+    ctxflow = _resolve_ctxflow(project_id)
+    objective = ""
+    workspace = _app_state.get("workspace")
+    if workspace is not None:
+        try:
+            objective = workspace.get_meta(project_id).objective
+        except Exception:  # noqa: BLE001 - metrics do not need the objective
+            objective = ""
+    return await run_in_threadpool(graph_quality, ctxflow, project_id, objective=objective)
 
 @router.get("/graph/stats", response_model=GraphStatsResponse)
 async def graph_stats(project_id: str = "default") -> GraphStatsResponse:

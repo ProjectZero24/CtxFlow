@@ -292,12 +292,13 @@ Open <http://127.0.0.1:8000>. The workspace exposes:
 | Paper ingestion (metadata + abstract) | `POST /api/papers/ingest` |
 | PDF ingestion (Paper Reader skill) | `POST /api/papers/upload` |
 | Document upload (PDF/HTML/Markdown/text/DOCX), ingestors, DOI lookup | `POST /api/papers/upload`, `GET /api/papers/ingestors`, `POST /api/papers/resolve-doi` |
-| Claims and review (`?project_id=`) | `GET /api/claims`, `GET /api/claims/{id}`, `POST /api/claims/{id}/review` |
-| Project objective, milestones, decisions, activity | `PATCH /api/projects/{id}`, `POST .../milestones`, `POST .../decisions`, `GET .../activity` |
+| Claims and review (`?project_id=`) | `GET /api/claims` (`?priority=&sort=priority`), `GET /api/claims/{id}`, `POST /api/claims/{id}/review`, `GET /api/claims/review-queue`, `POST /api/claims/review-batch` |
+| Project objective, report policy, milestones, decisions, activity | `PATCH /api/projects/{id}`, `POST .../milestones`, `POST .../decisions`, `GET .../activity` |
 | Overview, lineage, sharing, cross-search | `GET .../overview`, `GET .../lineage`, `PUT .../sharing`, `POST .../cross-search` |
 | Project export / restore-only import | `GET /api/projects/{id}/export`, `POST /api/projects/import` |
 | Researcher notes | `POST/GET /api/notes` |
-| Graph data / stats | `GET /api/graph/data`, `GET /api/graph/stats` |
+| Graph data / stats / quality | `GET /api/graph/data`, `GET /api/graph/stats`, `GET /api/graph/quality` |
+| Paper reader (claims in place) / research gaps | `GET /api/papers/{source_id}/view`, `GET /api/gaps` |
 | Research Trace | `POST /api/trace` |
 | Model token/latency usage | `GET /api/model/usage` |
 | Skill discovery | `GET /api/skills` |
@@ -307,6 +308,114 @@ The UI is a React app built from `frontend/` into `src/researchos/web`, so the
 wheel ships the built files and needs no npm at runtime. Clicking a citation,
 claim or graph node shows it in the Inspector: provenance chain, superseded
 claims, contradictions, and source papers.
+
+### Claims: identity, review and report policy
+
+**One claim per proposition.** Every ingestion path (paper ingest, document
+upload, the research reader) creates claims through
+`researchos.claim_identity.ingest_claim`. A claim with the same normalized text
+(case, spacing, quotes, list markers and trailing punctuation ignored) resolves
+to the existing claim: the extraction is appended to its `extractions`
+provenance and a new source gets its own `extracted_from` edge, so support is
+counted by distinct sources. Sources without a DOI or arXiv id are matched by
+canonical URL or by title plus year, so re-ingesting them is a no-op.
+
+**Near-duplicates (two stages).** Paraphrases are found semantically, not by
+word overlap (`researchos.claim_similarity`):
+
+1. *Retrieval* — each claim is embedded with BGE (`BAAI/bge-small-en-v1.5`) and
+   stored in PostgreSQL + pgvector (`project_claim_embeddings`, HNSW cosine
+   index, migration 007) when the graph backend is `postgres`, otherwise in
+   memory. Claims above the candidate cosine (0.75) are retrieved.
+2. *Verification* — embedding cosine alone cannot tell "X holds" from
+   "X does not hold" (BGE scores them 0.99), so each candidate is checked by an
+   NLI cross-encoder (`cross-encoder/nli-deberta-v3-xsmall`): both directions
+   must be entailed (≥ 0.5) and the numbers must match.
+
+A verified match is created as a separate claim marked `possible_duplicate`
+(with a `possible_duplicate_of` edge recording cosine, entailment score and
+verifier) for review; it is never merged automatically. Install the
+`local-embeddings` extra (bundled in the Docker image by default) for this
+behaviour; without it the system falls back to a lexical hash embedding with
+word rules (same negations, numbers, modal and quantifier words). On the
+labelled set, BGE + NLI flags 80% of paraphrases with no false flags or merges;
+the lexical fallback flags none. Configure with `RESEARCHOS_CLAIM_EMBEDDER`,
+`RESEARCHOS_CLAIM_VERIFIER`, `RESEARCHOS_CLAIM_VECTOR_STORE`,
+`RESEARCHOS_CLAIM_SIMILARITY_THRESHOLD` and
+`RESEARCHOS_CLAIM_ENTAILMENT_THRESHOLD` (see `.env.example`).
+
+Existing projects can be audited and cleaned up (stop the API before applying):
+
+```bash
+python scripts/claim_dedup.py --project default --summary   # dry run
+python scripts/claim_dedup.py --project default --apply     # merge exact duplicates
+python scripts/claim_dedup.py --project default --apply --flag-near  # also flag paraphrases
+python -m researchos.eval.claim_resolution                  # similarity metrics
+```
+
+Merging keeps every source, edge and extraction; claims whose duplicates had
+conflicting review decisions return to `unreviewed` with a `review_conflict`
+flag. `researchos.eval.claim_resolution` holds a labelled set of same,
+reworded, paraphrased and materially different claim pairs; its false-merge
+and false-flag rates must stay at zero (`tests/test_claim_pipeline.py` enforces it).
+
+**Prioritized review.** Unreviewed claims get a deterministic review priority
+(`high` / `medium` / `low`) with reasons: conflicts, merge disagreements, use
+in a report, missing provenance, duplicate candidates and relevance to the
+objective raise it; framing sentences ("In this paper we …") are `low`. The
+Evidence view sorts by priority, filters by tier, and reviews selected claims
+or every unreviewed claim of a source in one batch, each with its own history.
+
+**Report policy** (per project, `PATCH /api/projects/{id}` `report_policy`)
+decides which claims a report may use, and the Coordinator gates drafting on
+the claims the report would actually use, never on unrelated unreviewed ones:
+
+| Policy | Claims used | Drafting blocked when |
+|---|---|---|
+| `provisional` (default) | accepted and unreviewed; unreviewed are flagged under "Pending verification" | there is no relevant evidence |
+| `verified_only` | accepted only; relevant unreviewed claims are counted as left out | no relevant claim is accepted while some await review |
+| `review_complete` | accepted only | any relevant claim is still unreviewed |
+
+Rejected claims are never used. `GET /api/graph/quality` reports integrity
+issues (claims without a source, references to missing nodes, duplicates,
+unresolved duplicate candidates) and metrics such as provenance and location
+coverage, duplicate rate, multi-source claims, conflicts and the review
+backlog by priority; the Overview shows them.
+
+### Paper reader and research gaps
+
+**Reader** (Sources → *Read*) shows a source's text with every claim
+highlighted where it occurs, coloured by evidence state: *contested*
+(contradicted or superseded), *stated gap*, *corroborated* (more than one
+source or a supporting claim), *single source* and *rejected*. A solid underline
+means accepted and a dashed one means unreviewed. Clicking a highlight opens the
+claim in the Inspector and lets you accept or reject it in place. Each claim is
+placed by its recorded character span, then by exact text, then by the same
+words ignoring case and punctuation, and finally by the closest sentence
+(content-word Dice ≥ 0.6, marked *approximate*). Claims that can't be placed are
+listed separately. Sentences in which the authors name a limitation, open
+question or future work are marked even when they were not extracted as claims.
+
+The text each claim came from (abstract, excerpts or parsed full text) is
+stored beside the graph in `<data dir>/projects/<id>/source_texts/`, not in the
+graph. Sources ingested before this feature still work: demo papers recover
+their abstract, uploads are re-parsed from the stored original, and other
+sources show their claims without text.
+
+**Gaps** ranks what the evidence does not settle yet, using deterministic
+signals only (no model calls):
+
+| Kind | Signal | Severity |
+|---|---|---|
+| `conflict` | Two unrejected claims contradict each other | high |
+| `objective_coverage` | A term in the project objective has no claim (high), or claims from only one source (low) | high / low |
+| `author_stated` | A claim or source sentence names a limitation, open question or future work ("remains unclear", "we leave … to future work"; "overcomes these limitations" is ignored) | medium |
+| `uncorroborated` | An accepted, objective-relevant or result claim rests on one source with no supporting claim | medium / low |
+| `untested_hypothesis` | A hypothesis with no supporting, contradicting or qualifying evidence | medium |
+| `shallow_evidence` | Most sources are held as abstract or metadata only | low |
+
+Each gap lists its claims and sources (with links into the Reader) and a
+suggested next step.
 
 ### Orchestration (LangGraph) and arXiv MCP
 
@@ -350,7 +459,14 @@ its own: it snapshots project state, lists eligible actions with fixed rules,
 lets a selector pick one, runs it through the `ToolHarness`, and repeats.
 Actions are research runs on the objective, dataset analysis, a chart per
 analysed dataset, a drafted cited report, and rebuilding stale reports. A
-missing objective or unreviewed claims pause the session as `waiting_human`.
+missing objective, or a report the project's report policy blocks until
+relevant claims are reviewed, pauses the session as `waiting_human`.
+
+Actions that are needed but cannot run are returned as `blocked` with a reason
+code (`review_policy`, `no_evidence`, `budget_max_research_runs`, `low_yield`)
+in the preview, on every step and on the session, so a recommended action is
+never shown as executable when it is not. The preview is what would happen if a
+session started now; it is separate from a stored session's status.
 
 ```bash
 export RESEARCHOS_COORDINATOR_SELECTOR=laya            # laya (default) | rules
@@ -359,9 +475,15 @@ export RESEARCHOS_COORDINATOR_LAYA_TIMEOUT=30          # seconds per choice
 ```
 
 Without the `laya` package, or on timeout, error or low confidence, the rule
-choice is used and the reason is stored on the step. Sessions stop on `done`,
-the step/minute/research-run budgets, two consecutive failures, or two steps
-with no state change.
+choice is used and the reason is stored on the step. Sessions start `running`
+and end in exactly one terminal status (`done`, `waiting_human`,
+`budget_exhausted`, `stopped`, `failed`, `no_progress`, `interrupted`); each
+transition is validated and recorded with its reason in `transitions`, and the
+final decision (candidates, blocked actions, report evaluation) is stored as
+`decision`. Sessions stop on `done`, the step/minute/research-run budgets, two
+consecutive failures, two steps with no state change, or a research run that
+added no claims (`no_progress` / `low_yield`). `usage` reports the steps,
+minutes and research runs actually used next to their limits.
 
 | Purpose | Route |
 |---|---|

@@ -100,8 +100,13 @@ class Workstation:
     # Skill registration
     # ------------------------------------------------------------------
 
-    def register_skills(self, registry: Any, *, graph_for: GraphResolver, llm: Any = None) -> List[str]:
-        """Register engine skills that are not already present; return their names."""
+    def register_skills(self, registry: Any, *, graph_for: GraphResolver, llm: Any = None,
+                        policy_for: Optional[Callable[[str], str]] = None) -> List[str]:
+        """Register engine skills that are not already present; return their names.
+
+        ``policy_for`` returns a project's report policy; reports composed by
+        the ``document_compose`` tool follow it unless a policy is passed.
+        """
 
         def pid(project_id: str) -> str:
             return sanitize_project_id(project_id)
@@ -145,13 +150,16 @@ class Workstation:
         def document_compose(project_id: str, topic: str = "", title: str = "",
                              template: str = "literature_review", analysis_ids: Optional[List[str]] = None,
                              chart_ids: Optional[List[str]] = None, max_sources: int = 12,
-                             build: bool = True, formats: Optional[List[str]] = None) -> Dict[str, Any]:
+                             build: bool = True, formats: Optional[List[str]] = None,
+                             policy: Optional[str] = None) -> Dict[str, Any]:
             project = pid(project_id)
             graph = graph_for(project)
+            if policy is None and policy_for is not None:
+                policy = policy_for(project)
             spec, warnings = compose_report_spec(
                 project, graph, topic=topic, title=title, template=template,
                 analysis_ids=analysis_ids or [], chart_ids=chart_ids or [],
-                max_sources=max_sources, llm=llm, formats=formats,
+                max_sources=max_sources, llm=llm, formats=formats, policy=policy,
             )
             record = self.artifacts.create(project, graph, spec, build=build, requested_by="tool")
             return {**record, "compose_warnings": warnings}
@@ -234,7 +242,9 @@ class Workstation:
                     "template": {"type": "string", "enum": sorted(TEMPLATES)},
                     "analysis_ids": {"type": "array"}, "chart_ids": {"type": "array"},
                     "max_sources": {"type": "integer", "minimum": 1}, "build": {"type": "boolean"},
-                    "formats": {"type": ["array", "null"]}},
+                    "formats": {"type": ["array", "null"]},
+                    "policy": {"type": ["string", "null"],
+                               "enum": ["provisional", "verified_only", "review_complete", None]}},
                     "required": ["project_id"]},
             },
             {

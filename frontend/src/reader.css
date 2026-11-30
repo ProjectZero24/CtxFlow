@@ -1,0 +1,67 @@
+/* Paper reader highlights and research-gap cards. */
+/* Columns wrap instead of squeezing the main column when the workspace is narrow. */
+.adaptive-panel { flex-wrap: wrap; overflow-y: auto; align-content: flex-start; }
+.adaptive-panel > .data-column { flex: 1 1 240px; max-width: 100%; overflow: visible; }
+.adaptive-panel > .data-column.wide { flex: 999 1 440px; min-width: min(440px, 100%); }
+.reader-panel > .data-column:not(.wide) { max-width: 340px; }
+
+.reader-title { margin: 0 0 var(--spacing-2); font-size: var(--text-lg, 1.1rem); font-weight: 600; }
+.reader-doc { overflow: hidden; min-height: 0; }
+.reader-text {
+  white-space: pre-wrap;
+  line-height: 1.75;
+  font-size: var(--text-md);
+  overflow-y: auto;
+  max-height: calc(100vh - 220px);
+  padding-right: var(--spacing-3);
+}
+
+.hl {
+  --hl: var(--text-tertiary);
+  background: color-mix(in srgb, var(--hl) 16%, transparent);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+  text-decoration: underline dashed color-mix(in srgb, var(--hl) 70%, transparent);
+  text-underline-offset: 3px;
+}
+mark.hl { cursor: pointer; }
+mark.hl:hover { background: color-mix(in srgb, var(--hl) 28%, transparent); }
+.hl.review-accepted { text-decoration-style: solid; text-decoration-thickness: 2px; }
+.hl.review-rejected { text-decoration: line-through; opacity: .65; }
+.hl-selected { outline: 2px solid var(--hl); outline-offset: 1px; }
+.hl-contested { --hl: var(--danger); }
+.hl-stated_gap { --hl: var(--accent-secondary); }
+.hl-corroborated { --hl: var(--success); }
+.hl-single_source { --hl: var(--info); }
+.hl-rejected { --hl: var(--text-disabled); }
+
+.cue {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--accent-secondary) 14%, transparent) 0 6px, transparent 6px 10px);
+  border-bottom: 1px dotted var(--accent-secondary-text);
+}
+
+.reader-legend { display: flex; align-items: center; gap: var(--spacing-3); font-size: var(--text-sm); }
+.reader-legend .data-muted { margin-left: auto; }
+
+.gap-item {
+  display: flex; flex-direction: column; gap: var(--spacing-1); text-align: left;
+  background: var(--surface); color: inherit; border: 1px solid var(--border);
+  border-left: 3px solid var(--sev, var(--border-strong)); border-radius: var(--radius-md);
+  padding: var(--spacing-3); font: inherit; font-size: var(--text-sm); cursor: pointer;
+}
+.gap-item:hover { border-color: var(--border-strong); }
+
+.sev-high { --sev: var(--danger); }
+.sev-medium { --sev: var(--warning); }
+.sev-low { --sev: var(--info); }
+.gap-card { border-left: 3px solid var(--sev); }
+.sev-chip { color: var(--sev); font-size: var(--text-sm); text-transform: capitalize; }
+.btn.sev-chip.active { background: color-mix(in srgb, var(--sev) 14%, transparent); border-color: var(--sev); }
+.gap-evidence { margin: 0; padding-left: var(--spacing-6); font-size: var(--text-sm); color: var(--text-secondary); }
+.gap-evidence li + li { margin-top: var(--spacing-2); }
+.gap-suggestion { font-size: var(--text-sm); color: var(--text-secondary); }
+.link-button {
+  background: none; border: 0; padding: 0 0 0 var(--spacing-2); color: var(--accent-strong);
+  cursor: pointer; font: inherit; text-decoration: underline;
+}

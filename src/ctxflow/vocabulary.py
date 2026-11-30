@@ -59,10 +59,10 @@ for _name in ("supersedes", "contradicts"):
     register_relation(_name, RelationCategory.CONTRADICTION)
 for _name in (
     "depends_on", "based_on", "summary_of", "summarizes", "caused_by",
-    "duplicate_of", "related_to",
+    "duplicate_of", "possible_duplicate_of", "related_to",
 ):
     register_relation(_name, RelationCategory.STRUCTURAL)
-for _name in ("cites", "supports", "extends", "evaluated_on"):
+for _name in ("cites", "supports", "qualifies", "extends", "evaluated_on"):
     register_relation(_name, RelationCategory.RESEARCH)
 del _name
 
@@ -72,6 +72,8 @@ NODE_TYPES: FrozenSet[str] = frozenset({
     "conversation", "fact", "decision", "observation", "tool_result",
     "document", "task", "correction", "summary", "user_preference",
     "claim", "paper", "dataset", "analysis", "artifact", "generic",
+    # Claim and source variants produced by ResearchOS extraction and search.
+    "result", "method", "finding", "hypothesis", "source", "web_source", "note",
 })
 
 

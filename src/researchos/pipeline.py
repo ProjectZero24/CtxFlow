@@ -24,12 +24,13 @@ def make_router(
     paper_reader: Optional[PaperReaderSkill] = None,
     llm: Optional[LLMCallable] = None,
     token_budget: int = 2048,
+    project_id: Optional[str] = None,
 ) -> SkillRouter:
     """Build the four-agent pipeline against *ctxflow*."""
     retriever = RetrieverAgent(
         ctxflow=ctxflow, literature_search=literature_search, llm=llm
     )
-    reader = ReaderAgent(ctxflow=ctxflow, paper_reader=paper_reader, llm=llm)
+    reader = ReaderAgent(ctxflow=ctxflow, paper_reader=paper_reader, llm=llm, project_id=project_id)
     synthesizer = SynthesizerAgent(
         ctxflow=ctxflow, llm=llm, token_budget=token_budget
     )

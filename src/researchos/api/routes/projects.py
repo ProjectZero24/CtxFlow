@@ -94,6 +94,7 @@ def _response(meta: ProjectMeta) -> ProjectResponse:
         objective=meta.objective,
         milestones=list(meta.milestones),
         shared_with=list(meta.shared_with),
+        report_policy=meta.report_policy,
     )
 
 

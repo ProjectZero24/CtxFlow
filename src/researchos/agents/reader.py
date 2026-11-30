@@ -19,8 +19,10 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ctxflow import CtxFlow
 from researchos.agents.base import AgentResult, BaseAgent
+from researchos.claim_identity import ClaimIndex, ingest_claim
 from researchos.skills.paper_reader import PaperReaderSkill
 from researchos.skills.source_fetch import canonical_url
+from researchos.source_text import remember_source_text
 
 logger = logging.getLogger(__name__)
 
@@ -66,10 +68,13 @@ class ReaderAgent(BaseAgent):
         ctxflow: CtxFlow,
         llm: Optional[Callable[[str, str], str]] = None,
         paper_reader: Optional[PaperReaderSkill] = None,
+        project_id: Optional[str] = None,
     ) -> None:
         super().__init__(name="reader", llm=llm)
         self._ctx = ctxflow
         self._paper_reader = paper_reader or PaperReaderSkill(llm=llm)
+        # Scopes claim deduplication (and its vector store) to the project.
+        self._project_id = project_id
 
     def execute(self, **kwargs: Any) -> AgentResult:
         """Read papers and ingest their claims into the knowledge graph.
@@ -240,10 +245,12 @@ class ReaderAgent(BaseAgent):
 
         # Prefer the Paper Reader skill when a local PDF is available.
         extracted_claims: List[Dict[str, Any]] = []
+        pdf_sections: List[Any] = []
         pdf_path = paper.get("pdf_path")
         if pdf_path:
             try:
                 info = self._paper_reader.read_pdf(str(pdf_path))
+                pdf_sections = list(info.get("sections") or [])
                 if not paper.get("title") and info.get("title"):
                     title = info["title"]
                 extracted_claims = [
@@ -328,8 +335,10 @@ class ReaderAgent(BaseAgent):
             metadata=paper_metadata,
             check_contradictions=False,
         )
+        self._remember_text(paper_node_id, paper, abstract, pdf_sections)
 
         node_ids = [paper_node_id]
+        index = ClaimIndex(self._ctx, self._project_id)
 
         for claim in extracted_claims:
             claim_text = claim.get("text", "").strip()
@@ -352,18 +361,40 @@ class ReaderAgent(BaseAgent):
                 if claim.get(key) is not None:
                     claim_metadata[key] = claim[key]
 
-            claim_node_id = self._ctx.ingest(
-                content=claim_text[:500],
+            resolution = ingest_claim(
+                self._ctx,
+                content=claim_text,
                 node_type=claim.get("type", "claim"),
                 source_id=paper_node_id,
-                relation_type="extracted_from",
+                project_id=self._project_id,
                 tags=claim_tags,
                 metadata=claim_metadata,
                 check_contradictions=True,
+                index=index,
             )
-            node_ids.append(claim_node_id)
+            if resolution.claim_id not in node_ids:
+                node_ids.append(resolution.claim_id)
 
         return node_ids, False
+
+    def _remember_text(
+        self, paper_node_id: str, paper: Dict[str, Any], abstract: str, pdf_sections: List[Any]
+    ) -> None:
+        """Keep the text claims came from so the paper reader can show them in place."""
+        if pdf_sections:
+            remember_source_text(
+                self._project_id, paper_node_id, kind="full_text",
+                sections=[(s.title, s.text, (s.page_numbers or [None])[0]) for s in pdf_sections],
+            )
+        elif paper.get("source_text"):
+            remember_source_text(self._project_id, paper_node_id, kind="full_text",
+                                 text=str(paper["source_text"]))
+        elif paper.get("content"):
+            remember_source_text(self._project_id, paper_node_id,
+                                 kind="excerpts" if paper.get("claims") else "content",
+                                 text=str(paper["content"]))
+        elif abstract:
+            remember_source_text(self._project_id, paper_node_id, kind="abstract", text=abstract)
 
     def _find_duplicate(
         self,

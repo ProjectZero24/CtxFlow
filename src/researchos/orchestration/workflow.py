@@ -471,6 +471,7 @@ class ResearchWorkflow:
             paper_reader=self.paper_reader,
             llm=self.llm,
             token_budget=state["token_budget"],
+            project_id=state.get("project_id") or None,
         )
         self._retriever = router._agents["retriever"]
         self._reader = router._agents["reader"]

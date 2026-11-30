@@ -323,8 +323,18 @@ version -> extract -> locate sections/pages -> register claims/evidence
 
 - Start with already integrated providers and the execution plan's selected
   narrow provider/document slice; add more providers through adapters.
-- Deduplicate by stable identifiers first (DOI/arXiv), then use documented
-  metadata matching. A title similarity alone must not silently merge sources.
+- Deduplicate by stable identifiers first (DOI/arXiv), then canonical URL, then
+  normalized title together with the same year. A title similarity alone must
+  not silently merge sources.
+- Claims have one identity per proposition: every ingestion path resolves a
+  claim with the same normalized text to the existing claim (recording the new
+  extraction and source on it) instead of creating a copy. Paraphrases are
+  found in two stages — BGE embeddings in PostgreSQL + pgvector (HNSW cosine)
+  retrieve candidates, then an NLI cross-encoder must confirm mutual
+  entailment with matching numbers, because embedding cosine alone does not
+  separate a claim from its negation. Verified matches are flagged
+  `possible_duplicate` for review and never merged automatically; materially
+  different claims stay separate. Support is counted by distinct sources.
 - Keep original files immutable by content hash. A new source revision produces
   a new version rather than rewriting the old one.
 - Parsing and enrichment have independently observable outcomes. A failed
@@ -364,6 +374,12 @@ reference -> generate formats -> compile PDF in isolated process if available
 
 - Reports are generated from structured document specs, not free-form LLM
   text alone.
+- A per-project report policy decides which claims a report uses:
+  `provisional` (default; accepted and unreviewed, the latter flagged as pending
+  verification), `verified_only` (accepted only) or `review_complete` (accepted
+  only, after every relevant claim is reviewed). Rejected claims are never used.
+  Eligibility depends only on the claims relevant to that report, so unrelated
+  unreviewed claims never block it.
 - System 2 may draft prose within a bounded evidence package. Deterministic
   validation resolves all citation, claim, analysis, chart, and dataset IDs.
 - Templates escape untrusted text. LaTeX/PDF compilation is isolated,
@@ -386,15 +402,26 @@ re-snapshot -> repeat until done, checkpoint, budget, or no progress
 - Eligible actions, in priority order: rebuild stale reports
   (`artifact_build`), research run on the objective (`research_run`), analyze
   unanalysed datasets, chart analysed datasets, draft a cited report
-  (`document_compose`). Missing objective and unreviewed claims are human
-  checkpoints that end the session as `waiting_human` with a target view.
+  (`document_compose`). A missing objective, or a report blocked by the report
+  policy until relevant claims are reviewed, is a human checkpoint that ends the
+  session as `waiting_human` with a target view.
+- Recommendation, eligibility and execution are separate: actions that are
+  needed but cannot run are returned as `blocked` with a reason code
+  (`review_policy`, `no_evidence`, `budget_max_research_runs`, `low_yield`) and
+  are never offered to a selector. The preview describes a session started now
+  and is separate from any stored session's status.
 - Laya only chooses among eligible auto actions (or `stop`) from a state
   summary without source text. Heuristic router, timeout, error, invalid answer
   or low confidence falls back to the first rule candidate and records why.
 - Budgets: steps (default 8, max 25), minutes (30, max 120), research runs
   (2, max 5). Two consecutive failed steps end the session as `failed`; two
-  steps without a state change end it as `no_progress`. One session per
+  steps without a state change, or a research run that added no claims, end it
+  as `no_progress`. Sessions report the budget actually used. One session per
   project, two per process.
+- Session status follows a validated lifecycle: `running` moves to exactly one
+  terminal status, and each transition is recorded with its reason and time.
+  The final decision record keeps the candidates, blocked actions, selector and
+  report evaluation.
 - Sessions persist under the project store; a session left `running` by a
   restart reads back as `interrupted`. Start, step, and stop are written to
   project activity with actor `coordinator`.

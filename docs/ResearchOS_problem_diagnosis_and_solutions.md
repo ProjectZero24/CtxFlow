@@ -1102,3 +1102,20 @@ The objective should not be to make ResearchOS extract more claims,
 build a larger graph or run more agents. The objective should be to make
 it reliably transform research sources into **traceable evidence,
 defensible knowledge and reports whose claims can be verified**.
+
+------------------------------------------------------------------------
+
+# Implementation status
+
+Verified against the code before implementation, then addressed:
+
+| Area | Finding in the code | Change |
+|---|---|---|
+| 1. Claim duplication | Claim ids were random; no claim-text deduplication on any ingestion path; sources without DOI/arXiv were re-created on re-ingest; every abstract sentence became a claim | `researchos.claim_identity`: shared `ingest_claim` (exact-fingerprint resolution, extraction provenance list, multi-source edges, `possible_duplicate` flags); source identity by DOI, arXiv, canonical URL, then title + year; `scripts/claim_dedup.py` audit/merge with conflict flags |
+| 2. Review bottleneck | Review gate counted every unreviewed claim in the project | Deterministic review priority with reasons, priority-sorted queue with grouped duplicate candidates, batch review by selection or source |
+| 3/4. Coordinator state and actions | Statuses were free strings; blocked actions were not represented; preview and session state were conflated in the UI | Validated session lifecycle with recorded transitions, decision record, `blocked` actions with reason codes, `usage` against budgets, `low_yield` stop |
+| 5/6. Evidence and graph integrity | No integrity checks or quality metrics; `qualifies` relation missing | `qualifies` / `possible_duplicate_of` relations; `researchos.graph_quality` and `GET /api/graph/quality`; support counted by distinct sources. Passages and source versions stay as claim metadata (section, page, span, source hash) for now |
+| 7. Report coupling | The builder included unreviewed claims while the coordinator blocked on project-wide counts | Per-project report policy (`provisional`, `verified_only`, `review_complete`) used by both the composer and the coordinator gate, evaluated on the report's relevant claims only |
+| 8/9. Coordinator UI and budgets | Configured limits shown instead of usage | Panel shows "if started now", blocked actions, report policy and evaluation, blocker, used/limit budgets and transitions |
+| 10. Evaluation | No dedup or regression coverage | `researchos.eval.claim_resolution` labelled pairs (false-merge rate gated at zero) and `tests/test_claim_pipeline.py` regression scenarios |
+| Claim similarity | Near-duplicate detection used word (Jaccard) overlap, which misses paraphrases | `researchos.claim_similarity`: BGE embeddings stored in pgvector (`migrations/007_claim_embeddings.sql`, HNSW cosine) or memory, candidates verified by NLI mutual entailment (`cross-encoder/nli-deberta-v3-xsmall`) plus a number check. Calibrated on the labelled set: paraphrase flag recall 0.8, false-flag and false-merge rate 0 (lexical fallback: recall 0) |

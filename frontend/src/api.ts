@@ -20,6 +20,13 @@ import type {
   PaperIngestResult,
   ProjectOverview,
   ReviewStatus,
+  PriorityTier,
+  ReviewQueue,
+  BatchReviewResult,
+  ReportPolicy,
+  GraphQuality,
+  PaperView,
+  ResearchGaps,
   SourceRecord,
   Staleness,
   WorkstationCapabilities,
@@ -88,7 +95,7 @@ export const api = {
     create: (data: { project_id: string; name?: string; description?: string }) =>
       post<ProjectMeta>("/api/projects", data),
     get: (project_id: string) => request<ProjectMeta>(`/api/projects/${q(project_id)}`, { cache: "no-store" }),
-    update: (project_id: string, data: { name?: string; description?: string; objective?: string }) =>
+    update: (project_id: string, data: { name?: string; description?: string; objective?: string; report_policy?: ReportPolicy }) =>
       send<ProjectMeta>(`/api/projects/${q(project_id)}`, "PATCH", data),
     addMilestone: (project_id: string, data: { title: string; due?: string | null }) =>
       post<ProjectMeta>(`/api/projects/${q(project_id)}/milestones`, data),
@@ -136,17 +143,29 @@ export const api = {
   },
 
   claims: {
-    list: (project_id: string, opts: { review?: ReviewStatus | ""; source_id?: string; q?: string; offset?: number; limit?: number } = {}) => {
+    list: (
+      project_id: string,
+      opts: {
+        review?: ReviewStatus | ""; source_id?: string; q?: string; offset?: number; limit?: number;
+        priority?: PriorityTier | ""; sort?: "timestamp" | "priority";
+      } = {}
+    ) => {
       const qs = new URLSearchParams({ project_id, offset: String(opts.offset ?? 0), limit: String(opts.limit ?? 50) });
       if (opts.review) qs.set("review_status", opts.review);
       if (opts.source_id) qs.set("source_id", opts.source_id);
       if (opts.q) qs.set("q", opts.q);
+      if (opts.priority) qs.set("priority", opts.priority);
+      if (opts.sort) qs.set("sort", opts.sort);
       return request<ClaimList>(`/api/claims?${qs}`, { cache: "no-store" });
     },
+    queue: (project_id: string, limit = 50) =>
+      request<ReviewQueue>(`/api/claims/review-queue?project_id=${q(project_id)}&limit=${limit}`, { cache: "no-store" }),
     get: (project_id: string, claim_id: string) =>
       request<ClaimDetail>(`/api/claims/${q(claim_id)}?project_id=${q(project_id)}`, { cache: "no-store" }),
     review: (project_id: string, claim_id: string, decision: ReviewStatus, note = "") =>
       post<ClaimDetail>(`/api/claims/${q(claim_id)}/review`, { project_id, decision, note }),
+    reviewBatch: (project_id: string, decision: ReviewStatus, opts: { claim_ids?: string[]; source_id?: string; note?: string }) =>
+      post<BatchReviewResult>("/api/claims/review-batch", { project_id, decision, ...opts }),
   },
 
   sources: {
@@ -190,6 +209,16 @@ export const api = {
         "/api/papers/resolve-doi", { project_id, doi, ingest }
       ),
     ingestors: () => request<{ ingestors: IngestorInfo[] }>("/api/papers/ingestors").then((d) => d.ingestors),
+    view: (project_id: string, source_id: string) =>
+      request<PaperView>(`/api/papers/${q(source_id)}/view?project_id=${q(project_id)}`, { cache: "no-store" }),
+  },
+
+  gaps: {
+    list: (project_id: string, source_id?: string) => {
+      const qs = new URLSearchParams({ project_id });
+      if (source_id) qs.set("source_id", source_id);
+      return request<ResearchGaps>(`/api/gaps?${qs}`, { cache: "no-store" });
+    },
   },
 
   notes: {
@@ -213,6 +242,8 @@ export const api = {
     post<TraceResponse>(`/api/trace?project_id=${encodeURIComponent(project_id)}`, { node_id }),
 
   graph: {
+    quality: (project_id: string) =>
+      request<GraphQuality>(`/api/graph/quality?project_id=${encodeURIComponent(project_id)}`, { cache: "no-store" }),
     stats: (project_id: string) =>
       request<GraphStats>(
         `/api/graph/stats?project_id=${encodeURIComponent(project_id)}`,

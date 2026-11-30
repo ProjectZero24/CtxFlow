@@ -6,7 +6,7 @@ import { toast } from "./Sidebar";
 import type { IngestorInfo, PaperIngestResult, SourceRecord } from "../types";
 import "../data.css";
 
-export function SourcesPanel({ onShowClaims }: { onShowClaims: (sourceId: string) => void }) {
+export function SourcesPanel({ onShowClaims, onRead }: { onShowClaims: (sourceId: string) => void; onRead: (sourceId: string) => void }) {
   const { currentProjectId: projectId } = useAppState();
   const [sources, setSources] = useState<SourceRecord[]>([]);
   const [ingestors, setIngestors] = useState<IngestorInfo[]>([]);
@@ -111,7 +111,7 @@ export function SourcesPanel({ onShowClaims }: { onShowClaims: (sourceId: string
           <div className="data-table-wrap">
             <table className="data-table">
               <thead>
-                <tr><th>Title</th><th>Year</th><th>Identifier</th><th>Provider</th><th>Access</th><th>Claims</th><th>Status</th></tr>
+                <tr><th>Title</th><th>Year</th><th>Identifier</th><th>Provider</th><th>Access</th><th>Claims</th><th>Status</th><th></th></tr>
               </thead>
               <tbody>
                 {sources.map((s) => (
@@ -125,6 +125,7 @@ export function SourcesPanel({ onShowClaims }: { onShowClaims: (sourceId: string
                       <button className="btn btn-sm" disabled={!s.claim_count} onClick={() => onShowClaims(s.source_id)}>{s.claim_count}</button>
                     </td>
                     <td><span className="status-pill">{s.status}</span></td>
+                    <td><button className="btn btn-sm" onClick={() => onRead(s.source_id)} title="Read with claims highlighted">Read</button></td>
                   </tr>
                 ))}
               </tbody>
