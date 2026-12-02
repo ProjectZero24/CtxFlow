@@ -2,6 +2,7 @@
 
 from researchos.gateway.model import (
     DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_PROVIDER,
     ModelCallError,
     ModelConfig,
     ModelConfigError,
@@ -21,6 +22,7 @@ from researchos.gateway.model import (
 
 __all__ = [
     "DEFAULT_CONTEXT_WINDOW",
+    "DEFAULT_PROVIDER",
     "ModelCallError",
     "ModelConfig",
     "ModelConfigError",

@@ -13,12 +13,29 @@ import os
 import re
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 from researchos.persistence import sanitize_project_id
 
 _SAFE_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+# On Windows, replacing a file another thread has open (or opening one being
+# replaced) fails transiently with PermissionError; a session polled while its
+# loop saves hits this. Retry briefly instead of losing the write or the read.
+_SHARING_RETRIES = 20
+_SHARING_DELAY_S = 0.01
+
+
+def _retry_sharing(fn: Any) -> Any:
+    for attempt in range(_SHARING_RETRIES):
+        try:
+            return fn()
+        except PermissionError:
+            if attempt == _SHARING_RETRIES - 1:
+                raise
+            time.sleep(_SHARING_DELAY_S * (attempt + 1))
+    return None  # pragma: no cover - the loop returns or raises
 
 
 class StoreError(ValueError):
@@ -80,7 +97,7 @@ class ProjectStore:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(payload, handle, indent=2, sort_keys=True, ensure_ascii=False, default=str)
-            os.replace(temp, path)
+            _retry_sharing(lambda: os.replace(temp, path))
         except BaseException:
             try:
                 os.unlink(temp)
@@ -106,7 +123,7 @@ class ProjectStore:
     def read_json(path: Path) -> Optional[Any]:
         if not path.exists():
             return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(_retry_sharing(lambda: path.read_text(encoding="utf-8")))
 
     def iter_json(self, directory: Path, pattern: str = "*.json") -> Iterator[Dict[str, Any]]:
         if not directory.exists():
@@ -115,7 +132,7 @@ class ProjectStore:
             if path.name.startswith(".tmp-"):
                 continue
             try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
+                payload = json.loads(_retry_sharing(lambda: path.read_text(encoding="utf-8")))
             except (OSError, json.JSONDecodeError):
                 continue
             if isinstance(payload, dict):

@@ -109,7 +109,10 @@ _SYNTHESIS_JSON_SYSTEM = (
     "Project memory items, when present, were selected from durable CtxFlow "
     "memory (with a selector score and reason) as background only: use them to "
     "interpret the task, never cite Memory IDs as evidence, and flag any "
-    "conflict between memory and evidence as an uncertainty."
+    "conflict between memory and evidence as an uncertainty. "
+    "When a researcher context lists hypotheses or guidance, follow the guidance, "
+    "and for each hypothesis the question touches state which evidence supports it "
+    "and which challenges it; never treat a hypothesis or researcher note as proven."
 )
 
 # Share of the run token budget reserved for durable project memory context.
@@ -127,6 +130,10 @@ _STREAM_SYSTEM = (
     "Use the conversation to understand follow-ups and keep continuity with earlier "
     "answers, but do not cite it. Durable project memory and subagent findings are "
     "background: use them to interpret the task and check them against the evidence. "
+    "When a researcher context is given, follow the researcher's guidance and, for each of "
+    "their hypotheses the question touches, say which evidence supports it and which "
+    "challenges it (evidence marked as researcher-provided is their own input, not an "
+    "independent source). "
     "Say plainly when the evidence is insufficient or conflicting. When useful, end with "
     "a short '### Uncertainties' section and a '### Suggested follow-ups' list."
 )
@@ -193,6 +200,8 @@ class ResearchWorkflow:
         # that owns its store; the workflow itself runs on a worker thread.
         self.context_provider = context_provider
         self.memory_loop = memory_loop
+        # The researcher's hypotheses and guidance (set by the caller per run).
+        self.researcher_context = ""
 
         # Per-run state (reset by ``_begin_run``).
         self._events: List[Dict[str, Any]] = []
@@ -1423,6 +1432,9 @@ class ResearchWorkflow:
     @staticmethod
     def _source_label(node: Any) -> str:
         meta = node.metadata or {}
+        if node.node_type == "note" or meta.get("origin") == "researcher":
+            kind = meta.get("note_kind") or "note"
+            return f" [researcher-provided {kind}]"
         url = meta.get("source_url") or meta.get("url") or ""
         access = meta.get("access_status") or ""
         parts = [f"url={url}" if url else "", f"access={access}" if access else ""]
@@ -1485,6 +1497,13 @@ class ResearchWorkflow:
         ]
         if conversation_context:
             sections.append(conversation_context)
+        researcher_context = str(getattr(self, "researcher_context", "") or "").strip()
+        if researcher_context:
+            sections.append(
+                "Researcher context (the researcher's own hypotheses and guidance; background "
+                "for framing the answer, not evidence and not citable):\n"
+                + wrap_untrusted(researcher_context, source="researcher_context")
+            )
         memory_context = self._fit_memory(
             state.get("memory_context") or [], allocation.get("memory")
         )

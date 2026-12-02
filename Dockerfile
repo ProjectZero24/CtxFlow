@@ -31,7 +31,7 @@ COPY --from=frontend /build/src/researchos/web ./src/researchos/web
 RUN if [ "$INSTALL_LAYA" = "true" ] || [ "$INSTALL_LOCAL_EMBEDDINGS" = "true" ]; then \
         pip install torch --index-url https://download.pytorch.org/whl/cpu ; \
     fi \
-    && EXTRAS="researchos,orchestration,mcp,web" \
+    && EXTRAS="researchos,orchestration,mcp,web,llm,gemini" \
     && if [ "$INSTALL_LAYA" = "true" ]; then EXTRAS="$EXTRAS,laya"; fi \
     && if [ "$INSTALL_LOCAL_EMBEDDINGS" = "true" ]; then EXTRAS="$EXTRAS,local-embeddings"; fi \
     && pip install ".[${EXTRAS}]"

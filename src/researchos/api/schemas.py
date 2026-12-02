@@ -372,6 +372,11 @@ class NoteCreateRequest(BaseModel):
     project_id: str = Field("default", description="Project workspace ID.")
     title: str = Field("", description="Optional note title.")
     tags: List[str] = Field(default_factory=list, description="Extra tags.")
+    kind: str = Field(
+        "note",
+        pattern="^(note|prior_result|constraint|known_fact|data_description)$",
+        description="What the researcher is contributing; retrieved as researcher-provided evidence.",
+    )
 
 
 class NoteResponse(BaseModel):
@@ -383,6 +388,7 @@ class NoteResponse(BaseModel):
     project_id: str = "default"
     tags: List[str] = Field(default_factory=list)
     timestamp: float = 0.0
+    kind: str = "note"
 
 
 class NoteListResponse(BaseModel):
@@ -497,6 +503,56 @@ class CoordinatorStartRequest(BaseModel):
     max_minutes: int = Field(30, ge=1, le=120)
     max_research_runs: int = Field(2, ge=0, le=5)
     selector: Optional[str] = Field(None, pattern="^(laya|rules)$")
+    # False (default): pause at the project's checkpoints and on tasks for the researcher.
+    autonomous: bool = False
+
+
+class GuidanceInput(BaseModel):
+    kind: str = Field("instruction", pattern="^(focus|exclude|instruction)$")
+    text: str = Field(..., min_length=1, max_length=500)
+
+
+class CoordinatorRespondRequest(BaseModel):
+    decision: str = Field(..., pattern="^(approve|edit|reject|choose|continue|stop)$")
+    proposal_id: Optional[str] = Field(None, max_length=64)
+    args: Optional[Dict[str, Any]] = None
+    alternative_key: Optional[str] = Field(None, max_length=300)
+    reason: Optional[str] = Field(None, max_length=500)
+    guidance: Optional[GuidanceInput] = None
+
+
+class SessionInputRequest(BaseModel):
+    """Researcher input while a coordinator session is live; saved to the project."""
+
+    type: str = Field(..., pattern="^(guidance|hypothesis|note)$")
+    kind: Optional[str] = Field(None, max_length=32)
+    text: str = Field(..., min_length=1, max_length=4000)
+    title: Optional[str] = Field(None, max_length=200)
+
+
+class HypothesisCreateRequest(BaseModel):
+    statement: str = Field(..., min_length=1, max_length=1000)
+    rationale: str = Field("", max_length=2000)
+    priority: int = Field(3, ge=1, le=5)
+    variables: List[str] = Field(default_factory=list, max_length=6)
+
+
+class HypothesisUpdateRequest(BaseModel):
+    statement: Optional[str] = Field(None, min_length=1, max_length=1000)
+    rationale: Optional[str] = Field(None, max_length=2000)
+    priority: Optional[int] = Field(None, ge=1, le=5)
+    variables: Optional[List[str]] = Field(None, max_length=6)
+    status: Optional[str] = Field(None, pattern="^(open|supported|refuted|inconclusive|parked)$")
+    status_note: Optional[str] = Field(None, max_length=2000)
+
+
+class GuidanceUpdateRequest(BaseModel):
+    active: Optional[bool] = None
+    text: Optional[str] = Field(None, min_length=1, max_length=500)
+
+
+class CheckpointPolicyRequest(BaseModel):
+    policy: Dict[str, str]
 
 
 class RunStartRequest(BaseModel):

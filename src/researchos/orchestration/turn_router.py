@@ -19,7 +19,9 @@ Every chat message is routed before anything runs:
     Ask instead of guessing.
 ``coordinate``
     The user asks what to do next or to advance the project; hand the turn to
-    the project coordinator.
+    the project coordinator. Explicit researcher input ("hypothesis: ...",
+    "focus on: ...", "note: ...") is also a coordinate turn (action
+    ``capture``): it is saved to the project and steers the coordinator.
 
 Rules decide by default (no extra model call before the first token). With
 ``RESEARCHOS_TURN_ROUTER=model`` or ``=laya`` a model or Laya chooses among the
@@ -87,6 +89,31 @@ _GREETING_RE = re.compile(
     r"^(hi|hello|hey|thanks|thank you|good (morning|afternoon|evening)|"
     r"what can you do|help|who are you)\W*$"
 )
+# Explicit researcher input typed into chat ("hypothesis: ...", "focus on: ...").
+# A colon (or "my hypothesis is") is required so ordinary questions never match.
+_CAPTURE_PATTERNS = (
+    (re.compile(r"^\s*(?:new\s+)?hypothesis\s*:\s*(?P<text>.+)$", re.I | re.S), "hypothesis", ""),
+    (re.compile(r"^\s*(?:my|our)\s+hypothesis\s+is\s+(?:that\s+)?(?P<text>.+)$", re.I | re.S), "hypothesis", ""),
+    (re.compile(r"^\s*focus(?:\s+on)?\s*:\s*(?P<text>.+)$", re.I | re.S), "guidance", "focus"),
+    (re.compile(r"^\s*(?:exclude|avoid)\s*:\s*(?P<text>.+)$", re.I | re.S), "guidance", "exclude"),
+    (re.compile(r"^\s*(?:guidance|instruction)\s*:\s*(?P<text>.+)$", re.I | re.S), "guidance", "instruction"),
+    (re.compile(r"^\s*note\s*:\s*(?P<text>.+)$", re.I | re.S), "note", "note"),
+    (re.compile(r"^\s*prior\s+results?\s*:\s*(?P<text>.+)$", re.I | re.S), "note", "prior_result"),
+    (re.compile(r"^\s*constraints?\s*:\s*(?P<text>.+)$", re.I | re.S), "note", "constraint"),
+    (re.compile(r"^\s*(?:known\s+)?facts?\s*:\s*(?P<text>.+)$", re.I | re.S), "note", "known_fact"),
+)
+
+
+def parse_researcher_input(query: str) -> Optional[Dict[str, str]]:
+    """``{type, kind, text}`` when the turn is explicit researcher input, else ``None``."""
+
+    for pattern, kind_type, kind in _CAPTURE_PATTERNS:
+        match = pattern.match(query or "")
+        if match:
+            text = " ".join(match.group("text").split()).strip()
+            if text:
+                return {"type": kind_type, "kind": kind, "text": text}
+    return None
 
 
 @dataclass
@@ -97,8 +124,10 @@ class RouteDecision:
     confidence: Optional[float] = None
     fallback_reason: Optional[str] = None
     retrieval_query: str = ""
-    action: str = ""  # coordinate: "preview" | "start"
+    action: str = ""  # coordinate: "preview" | "start" | "capture"
     message: str = ""  # clarify: the question to ask
+    # coordinate/capture: researcher input to save ({type, kind, text}).
+    capture: Optional[Dict[str, str]] = None
 
     @property
     def label(self) -> str:
@@ -153,6 +182,11 @@ def rule_route(
 
     text = _normalized(query)
     has_history = bool(history)
+
+    capture = parse_researcher_input(query)
+    if capture is not None:
+        return RouteDecision("coordinate", f"researcher {capture['type']} input", action="capture",
+                             capture=capture)
 
     if _COORDINATE_RE.search(text):
         action = "start" if _COORDINATE_START_RE.search(text) else "preview"

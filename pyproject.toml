@@ -20,6 +20,9 @@ dependencies = [
 nlp = ["spacy>=3.0"]
 binary = ["msgpack>=1.0"]
 llm = ["openai>=1.0"]
+# Native Gemini SDK for RESEARCHOS_MODEL_PROVIDER=gemini-native (the default
+# "gemini" provider only needs the llm extra).
+gemini = ["google-genai>=1.50"]
 local-embeddings = ["sentence-transformers>=3.0"]
 researchos = [
     "fastapi>=0.110",
@@ -40,7 +43,7 @@ dev = [
     "pytest-asyncio>=0.23",
 ]
 all = [
-    "ctxflow[nlp,binary,llm,local-embeddings,researchos,orchestration,mcp,web,documents,laya,dev]",
+    "ctxflow[nlp,binary,llm,gemini,local-embeddings,researchos,orchestration,mcp,web,documents,laya,dev]",
     "spacy>=3.0",
     "msgpack>=1.0",
     "fastapi>=0.110",

@@ -275,6 +275,8 @@ def _project(client, pid="coord", objective=""):
 
 
 def _start(client, pid="coord", **body):
+    # These journeys exercise the autonomous loop; collaborative sessions are tested separately.
+    body.setdefault("autonomous", True)
     response = client.post(f"/api/projects/{pid}/coordinator/sessions", json=body)
     assert response.status_code == 202, response.text
     return response.json()

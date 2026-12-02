@@ -116,16 +116,47 @@ class TestConfiguration:
     def test_falsey_flag_values(self, value):
         assert model_enabled({"RESEARCHOS_MODEL_ENABLED": value}) is False
 
-    def test_defaults_to_groq_preset(self):
-        cfg = load_model_config({"GROQ_API_KEY": "gsk-test"})
-        assert cfg.provider == "groq"
-        assert cfg.model_id == "openai/gpt-oss-20b"
-        assert cfg.base_url == "https://api.groq.com/openai/v1"
-        assert cfg.api_key == "gsk-test"
+    def test_defaults_to_gemini_preset(self):
+        cfg = load_model_config({"GEMINI_API_KEY": "gem-test"})
+        assert cfg.provider == "gemini"
+        assert cfg.model_id == "gemini-4-hydrogen"
+        assert cfg.base_url == "https://generativelanguage.googleapis.com/v1beta/openai/"
+        assert cfg.api_key == "gem-test"
         assert cfg.timeout_s == 20.0
         assert cfg.max_retries == 2
         assert cfg.temperature == 0.0
+        assert cfg.max_tokens == 8192
+        assert cfg.reasoning_effort == "low"
+        assert cfg.json_schema is True
+        assert cfg.resolved_context_window == 1_048_576
+
+    def test_gemini_accepts_google_api_key(self):
+        cfg = load_model_config({"GOOGLE_API_KEY": "goog"})
+        assert cfg.api_key == "goog"
+        # GEMINI_API_KEY wins when both are set.
+        cfg = load_model_config({"GOOGLE_API_KEY": "goog", "GEMINI_API_KEY": "gem"})
+        assert cfg.api_key == "gem"
+
+    def test_reasoning_effort_override_and_default_opt_out(self):
+        env = {"GEMINI_API_KEY": "k"}
+        assert load_model_config({**env, "RESEARCHOS_MODEL_REASONING_EFFORT": "HIGH"}).reasoning_effort == "high"
+        assert load_model_config({**env, "RESEARCHOS_MODEL_REASONING_EFFORT": "default"}).reasoning_effort is None
+        with pytest.raises(ModelConfigError, match="REASONING_EFFORT"):
+            load_model_config({**env, "RESEARCHOS_MODEL_REASONING_EFFORT": "turbo"})
+
+    def test_groq_preset(self):
+        cfg = load_model_config({"RESEARCHOS_MODEL_PROVIDER": "groq", "GROQ_API_KEY": "gsk-test"})
+        assert cfg.provider == "groq"
+        assert cfg.model_id == "openai/gpt-oss-20b"
+        assert cfg.base_url == "https://api.groq.com/openai/v1"
         assert cfg.max_tokens == 2048
+        assert cfg.reasoning_effort is None
+
+    def test_gemini_native_preset(self):
+        cfg = load_model_config({"RESEARCHOS_MODEL_PROVIDER": "gemini-native", "GEMINI_API_KEY": "k"})
+        assert cfg.provider == "gemini-native"
+        assert PROVIDER_PRESETS["gemini-native"].native is True
+        assert cfg.reasoning_effort == "low"
 
     def test_completion_limit_can_be_configured(self):
         cfg = load_model_config(
@@ -167,12 +198,12 @@ class TestConfiguration:
         "env, message",
         [
             ({"RESEARCHOS_MODEL_PROVIDER": "nope"}, "Unsupported"),
-            ({"RESEARCHOS_MODEL_TIMEOUT_S": "abc", "GROQ_API_KEY": "k"}, "number"),
-            ({"RESEARCHOS_MODEL_TIMEOUT_S": "0", "GROQ_API_KEY": "k"}, "> 0"),
-            ({"RESEARCHOS_MAX_RETRIES": "-1", "GROQ_API_KEY": "k"}, ">= 0"),
-            ({"RESEARCHOS_MAX_RETRIES": "1000", "GROQ_API_KEY": "k"}, "<= 10"),
-            ({"RESEARCHOS_MODEL_MAX_TOKENS": "not-a-number", "GROQ_API_KEY": "k"}, "integer"),
-            ({"RESEARCHOS_MODEL_MAX_TOKENS": "0", "GROQ_API_KEY": "k"}, "> 0"),
+            ({"RESEARCHOS_MODEL_TIMEOUT_S": "abc", "GEMINI_API_KEY": "k"}, "number"),
+            ({"RESEARCHOS_MODEL_TIMEOUT_S": "0", "GEMINI_API_KEY": "k"}, "> 0"),
+            ({"RESEARCHOS_MAX_RETRIES": "-1", "GEMINI_API_KEY": "k"}, ">= 0"),
+            ({"RESEARCHOS_MAX_RETRIES": "1000", "GEMINI_API_KEY": "k"}, "<= 10"),
+            ({"RESEARCHOS_MODEL_MAX_TOKENS": "not-a-number", "GEMINI_API_KEY": "k"}, "integer"),
+            ({"RESEARCHOS_MODEL_MAX_TOKENS": "0", "GEMINI_API_KEY": "k"}, "> 0"),
         ],
     )
     def test_invalid_config_raises(self, env, message):
@@ -182,16 +213,18 @@ class TestConfiguration:
     def test_missing_provider_key_raises(self):
         with pytest.raises(ModelConfigError, match="GROQ_API_KEY"):
             load_model_config({"RESEARCHOS_MODEL_PROVIDER": "groq"})
+        with pytest.raises(ModelConfigError, match="GEMINI_API_KEY"):
+            load_model_config({})
 
     def test_create_gateway_disabled_returns_none(self):
-        assert create_model_gateway({"GROQ_API_KEY": "gsk-test"}) is None
+        assert create_model_gateway({"GEMINI_API_KEY": "gem-test"}) is None
 
     def test_create_gateway_enabled(self):
         gateway = create_model_gateway(
-            {"RESEARCHOS_MODEL_ENABLED": "1", "GROQ_API_KEY": "gsk-test"}
+            {"RESEARCHOS_MODEL_ENABLED": "1", "GEMINI_API_KEY": "gem-test"}
         )
         assert isinstance(gateway, ModelGateway)
-        assert gateway.config.provider == "groq"
+        assert gateway.config.provider == "gemini"
 
     def test_lazy_client_uses_resolved_config(self, monkeypatch):
         openai = pytest.importorskip("openai")
@@ -244,6 +277,14 @@ class TestCompletion:
         assert usage["estimated_calls"] == 0
         assert usage["latency_ms"] >= 0
         assert gateway.usage_by_model()["test-model"]["calls"] == 1
+        assert "reasoning_effort" not in sent
+
+    def test_reasoning_effort_is_sent_when_configured(self):
+        gateway, client, _ = gateway_with([response("ok"), [stream_chunk(content="hi")]],
+                                          reasoning_effort="low")
+        gateway.complete("prompt")
+        list(gateway.stream("prompt"))
+        assert [call["reasoning_effort"] for call in client.completions.calls] == ["low", "low"]
 
     def test_gateway_is_an_agent_style_callable(self):
         gateway, client, _ = gateway_with([response("ok")])
@@ -511,6 +552,7 @@ class TestFallbacks:
 
     def test_fallback_providers_use_their_own_presets(self):
         env = {
+            "RESEARCHOS_MODEL_PROVIDER": "groq",
             "GROQ_API_KEY": "g",
             "OPENROUTER_API_KEY": "o",
             "RESEARCHOS_MODEL_ID": "primary-model",

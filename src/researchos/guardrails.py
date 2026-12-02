@@ -28,6 +28,7 @@ ALLOWED_TOOLS: FrozenSet[str] = frozenset(
         "latex_compile",
         "artifact_build",
         "research_run",
+        "hypothesis_assess",
     }
 )
 

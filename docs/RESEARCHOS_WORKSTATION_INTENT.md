@@ -212,7 +212,11 @@ rule-computed eligible set, falls back to rules on timeout, error, invalid or
 low-confidence answers, and keeps execution, budgets and stop conditions
 deterministic. It can also route chat turns among the allowed routes
 (`RESEARCHOS_TURN_ROUTER=laya`, see `researchos.orchestration.turn_router`)
-under the same fallback rules. Its judge role, and a measured comparison of its
+under the same fallback rules. The coordinator is collaborative by default:
+the researcher's hypotheses and guidance shape the rule-computed candidates,
+and checkpointed actions pause for the researcher's approval, edit or
+rejection, so neither Laya nor the rules commit research effort the
+researcher has not sanctioned. Its judge role, and a measured comparison of its
 coordinator and routing choices against rules, remain future requirements.
 
 ## 5. Capability requirements
@@ -458,6 +462,14 @@ than a promise of permanent completeness.
 - Stored PDFs with page-located text extraction and optional Tesseract/Nougat
   OCR adapters.
 - A bounded Lean 4 proof-checking adapter (requires a local Lean toolchain).
+- A researcher-in-the-loop coordinator: per-project hypotheses (with
+  supporting/challenging evidence searches, dataset tests and system-proposed
+  verdicts the researcher confirms), standing guidance, researcher-provided
+  information, a per-action checkpoint policy, and pausable sessions whose
+  proposals the researcher approves, edits, rejects or replaces, with every
+  decision recorded in the activity log.
+- Gemini (default) through its OpenAI-compatible endpoint or the native
+  `google-genai` SDK, alongside the other gateway providers.
 
 ### Not yet implemented as workstation capabilities
 

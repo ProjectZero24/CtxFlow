@@ -454,13 +454,48 @@ claims; `POST /api/demo/seed` is idempotent per arXiv ID.
 
 ### Coordinator
 
-The Coordinator tab runs an optional, bounded loop that advances a project on
-its own: it snapshots project state, lists eligible actions with fixed rules,
-lets a selector pick one, runs it through the `ToolHarness`, and repeats.
-Actions are research runs on the objective, dataset analysis, a chart per
-analysed dataset, a drafted cited report, and rebuilding stale reports. A
-missing objective, or a report the project's report policy blocks until
-relevant claims are reviewed, pauses the session as `waiting_human`.
+The Coordinator tab runs a bounded loop that advances a project **with the
+researcher**: it snapshots project state (including the researcher's
+hypotheses and guidance), lists eligible actions with fixed rules, lets a
+selector pick one, and — unless the step is pre-approved — proposes it to the
+researcher before running it through the `ToolHarness`. Actions are research
+runs on the objective, supporting and challenging searches for each open
+hypothesis, Spearman correlation tests when a hypothesis names dataset columns,
+dataset analysis, a chart per analysed dataset, weighing the evidence for a
+hypothesis (`hypothesis_assess`), a drafted cited report, and rebuilding stale
+reports.
+
+**Collaborative sessions (default).** When the chosen action's checkpoint is
+`ask` (or `ask_first_time` and not yet approved this session) the session
+pauses as `awaiting_researcher` with a `proposal`: the action, its rationale,
+its arguments, which of them are editable (for example the research query),
+alternative actions, and blocked actions. The researcher responds with
+`approve`, `edit` (only listed fields; text is re-screened by the guardrails),
+`reject` (not offered again this session), `choose` (an alternative),
+`continue` (re-plan, for example after adding guidance) or `stop`. Tasks only
+the researcher can do — setting the objective, reviewing claims, confirming a
+proposed hypothesis verdict — also pause the session instead of ending it.
+Waiting time does not count against the minute budget, and a paused session
+survives a server restart. Every response is stored on the session
+(`researcher_decisions`) and in the activity log (`researcher_decision`).
+
+**Researcher input.** Hypotheses, guidance and checkpoint policy are stored per
+project (`researchos.collaboration`). Focus guidance is appended to research
+queries; exclusions and instructions, together with the hypotheses, are given
+to synthesis as researcher context (background, never citable), and answers
+state the evidence for and against each relevant hypothesis. Researcher
+information (prior results, constraints, known facts) is saved as typed notes
+that retrieval can surface, labelled as researcher-provided. The system only
+*proposes* a hypothesis verdict; only the researcher sets it. Input can be
+given while a session is live (`.../sessions/{sid}/input`) or typed in chat:
+`hypothesis: …`, `my hypothesis is …`, `focus on: …`, `exclude: …`,
+`instruction: …`, `note: …`, `prior result: …`, `constraint: …`, `fact: …`.
+
+Default checkpoints: research runs, hypothesis tests and report drafting ask
+every time; rebuilding a stale report asks once per session; analyses, charts
+and evidence weighing run automatically. Start a session with
+`"autonomous": true` to skip checkpoints entirely; it then ends as
+`waiting_human` at the first task that needs the researcher, as before.
 
 Actions that are needed but cannot run are returned as `blocked` with a reason
 code (`review_policy`, `no_evidence`, `budget_max_research_runs`, `low_yield`)
@@ -475,21 +510,29 @@ export RESEARCHOS_COORDINATOR_LAYA_TIMEOUT=30          # seconds per choice
 ```
 
 Without the `laya` package, or on timeout, error or low confidence, the rule
-choice is used and the reason is stored on the step. Sessions start `running`
-and end in exactly one terminal status (`done`, `waiting_human`,
-`budget_exhausted`, `stopped`, `failed`, `no_progress`, `interrupted`); each
-transition is validated and recorded with its reason in `transitions`, and the
-final decision (candidates, blocked actions, report evaluation) is stored as
+choice is used and the reason is stored on the step. Sessions start `running`,
+may pause as `awaiting_researcher` and resume any number of times, and end in
+exactly one terminal status (`done`, `waiting_human`, `budget_exhausted`,
+`stopped`, `failed`, `no_progress`, `interrupted`); each transition is
+validated and recorded with its reason in `transitions`, and the latest
+decision (candidates, blocked actions, report evaluation) is stored as
 `decision`. Sessions stop on `done`, the step/minute/research-run budgets, two
 consecutive failures, two steps with no state change, or a research run that
 added no claims (`no_progress` / `low_yield`). `usage` reports the steps,
-minutes and research runs actually used next to their limits.
+minutes and research runs actually used next to their limits, plus
+`waiting_minutes` spent waiting for the researcher.
 
 | Purpose | Route |
 |---|---|
 | Preview next step | `GET /api/projects/{id}/coordinator/next?selector=` |
-| Start / list sessions | `POST` / `GET /api/projects/{id}/coordinator/sessions` |
+| Start / list sessions | `POST` / `GET /api/projects/{id}/coordinator/sessions` (`autonomous`, budgets, `selector`) |
 | Session detail / stop | `GET .../sessions/{sid}`, `POST .../sessions/{sid}/stop` |
+| Answer a proposal | `POST .../sessions/{sid}/respond` (`decision`, `proposal_id`, `args`, `alternative_key`, `reason`, `guidance`) |
+| Steer a live session | `POST .../sessions/{sid}/input` (`type`: guidance / hypothesis / note) |
+| Hypotheses | `GET` / `POST /api/projects/{id}/hypotheses`, `GET` / `PATCH` / `DELETE .../hypotheses/{hid}` |
+| Guidance | `GET` / `POST /api/projects/{id}/guidance`, `PATCH` / `DELETE .../guidance/{gid}` |
+| Checkpoint policy | `GET` / `PUT /api/projects/{id}/checkpoints` |
+| Researcher information | `POST /api/notes` with `kind` (`note`, `prior_result`, `constraint`, `known_fact`, `data_description`) |
 
 ### Model consumption
 
@@ -498,28 +541,45 @@ Model calls are **off by default**. Without `RESEARCHOS_MODEL_ENABLED=1`,
 paths, so tests and the offline demo do not make network calls.
 
 Enable the gateway and pick a provider (install the model extra first:
-`pip install -e ".[researchos,llm]"`):
+`pip install -e ".[researchos,llm]"`; add `gemini` for the native SDK):
 
 ```bash
 export RESEARCHOS_MODEL_ENABLED=1
-export RESEARCHOS_MODEL_PROVIDER=groq       # groq | ollama | nvidia | openrouter | hf
-export RESEARCHOS_MODEL_ID=openai/gpt-oss-20b
+export RESEARCHOS_MODEL_PROVIDER=gemini     # gemini (default) | gemini-native | groq | ollama | nvidia | openrouter | hf
+export GEMINI_API_KEY=...                   # or GOOGLE_API_KEY
+export RESEARCHOS_MODEL_ID=gemini-4-hydrogen
+export RESEARCHOS_MODEL_REASONING_EFFORT=low  # none|minimal|low|medium|high|xhigh|default
 export RESEARCHOS_MODEL_TIMEOUT_S=20
-export RESEARCHOS_MODEL_MAX_TOKENS=2048
+export RESEARCHOS_MODEL_MAX_TOKENS=8192
 export RESEARCHOS_MAX_RETRIES=2
 export RESEARCHOS_MODEL_TPM=8000            # optional: provider tokens-per-minute allowance
-export RESEARCHOS_MODEL_FALLBACKS=openrouter:openai/gpt-oss-20b   # optional failover
+export RESEARCHOS_MODEL_FALLBACKS=groq      # optional failover (needs GROQ_API_KEY)
 export RESEARCHOS_LLM_CLAIM_EXTRACTION=1
-export GROQ_API_KEY=...
 researchos-api
 ```
 
-`RESEARCHOS_MODEL_ID` defaults to the provider preset (`qwen3:8b` for Ollama,
-`meta/llama-3.3-70b-instruct` for NVIDIA, and so on). `RESEARCHOS_MODEL_MAX_TOKENS`
-sets the maximum completion length (default `2048`). `RESEARCHOS_MODEL_BASE_URL`
+Gemini is the default provider and is available two ways:
+
+- `gemini` calls Gemini's OpenAI-compatible endpoint
+  (`https://generativelanguage.googleapis.com/v1beta/openai/`) through the
+  `openai` client, so it needs only the `llm` extra.
+- `gemini-native` uses Google's `google-genai` SDK (`pip install -e ".[gemini]"`)
+  with native JSON-schema output, thinking levels, and streamed thought
+  summaries shown as reasoning.
+
+Both read `GEMINI_API_KEY` (falling back to `GOOGLE_API_KEY`), default to
+`gemini-4-hydrogen` with `low` reasoning effort, and allow 8192 completion
+tokens, because Gemini's thinking tokens count toward that limit. Set
+`RESEARCHOS_MODEL_REASONING_EFFORT=default` to send no effort at all. Prompts
+go to Google when a Gemini provider is selected.
+
+`RESEARCHOS_MODEL_ID` defaults to the provider preset (`openai/gpt-oss-20b`
+for Groq, `qwen3:8b` for Ollama, `meta/llama-3.3-70b-instruct` for NVIDIA, and
+so on). `RESEARCHOS_MODEL_MAX_TOKENS` sets the maximum completion length
+(default `2048`, or `8192` for Gemini). `RESEARCHOS_MODEL_BASE_URL`
 and `RESEARCHOS_MODEL_API_KEY` are optional escape hatches for self-hosted or
-proxied OpenAI-compatible endpoints. Only `src/researchos/gateway/model.py`
-imports a provider SDK; agents and skills receive a plain
+proxied OpenAI-compatible endpoints. Only `src/researchos/gateway/` imports a
+provider SDK; agents and skills receive a plain
 `(prompt, system="") -> str` callable.
 
 `RESEARCHOS_MODEL_FALLBACKS` is an opt-in, ordered list of `provider` or

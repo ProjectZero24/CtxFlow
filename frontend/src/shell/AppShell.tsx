@@ -19,6 +19,7 @@ import { ReaderPanel } from "../components/ReaderPanel";
 import { GapsPanel } from "../components/GapsPanel";
 import { ActivityPanel } from "../components/ActivityPanel";
 import { CoordinatorPanel } from "../components/CoordinatorPanel";
+import { HypothesesPanel } from "../components/HypothesesPanel";
 import { ProjectExplorer } from "./ProjectExplorer";
 import { InspectorPanel } from "./InspectorPanel";
 import { CommandPalette } from "./CommandPalette";
@@ -77,6 +78,7 @@ export function AppShell() {
     switch (view) {
       case "overview": return <OverviewPanel />;
       case "coordinator": return <CoordinatorPanel onNavigate={(v) => { if (isView(v)) openTab(v); }} />;
+      case "hypotheses": return <HypothesesPanel />;
       case "sources": return <SourcesPanel onShowClaims={(id) => { setSourceFilter(id); openTab("evidence"); }} onRead={(id) => openReader(id)} />;
       case "reader": return <ReaderPanel sourceId={reader.sourceId} focusClaimId={reader.claimId} onSelectSource={(id) => openReader(id)} />;
       case "gaps": return <GapsPanel onOpenSource={openReader} />;

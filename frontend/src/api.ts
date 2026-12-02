@@ -10,8 +10,16 @@ import type {
   ClaimList,
   CoordinatorBudgets,
   CoordinatorPreview,
+  CoordinatorResponse,
   CoordinatorSelector,
   CoordinatorSession,
+  CheckpointMode,
+  CheckpointPolicy,
+  Guidance,
+  GuidanceKind,
+  Hypothesis,
+  NoteKind,
+  ResearcherNote,
   CrossSearchResult,
   DatasetManifest,
   DatasetVersion,
@@ -126,7 +134,7 @@ export const api = {
         `/api/projects/${q(project_id)}/coordinator/next` + (selector ? `?selector=${selector}` : ""),
         { cache: "no-store" }
       ),
-    start: (project_id: string, data: Partial<CoordinatorBudgets> & { selector?: CoordinatorSelector }) =>
+    start: (project_id: string, data: Partial<CoordinatorBudgets> & { selector?: CoordinatorSelector; autonomous?: boolean }) =>
       post<CoordinatorSession>(`/api/projects/${q(project_id)}/coordinator/sessions`, data),
     list: (project_id: string, limit = 20) =>
       request<{ sessions: CoordinatorSession[] }>(
@@ -140,6 +148,54 @@ export const api = {
       ),
     stop: (project_id: string, session_id: string) =>
       post<CoordinatorSession>(`/api/projects/${q(project_id)}/coordinator/sessions/${q(session_id)}/stop`, {}),
+    respond: (
+      project_id: string,
+      session_id: string,
+      data: {
+        decision: CoordinatorResponse;
+        proposal_id?: string;
+        args?: Record<string, unknown>;
+        alternative_key?: string;
+        reason?: string;
+        guidance?: { kind: GuidanceKind; text: string };
+      }
+    ) => post<CoordinatorSession>(`/api/projects/${q(project_id)}/coordinator/sessions/${q(session_id)}/respond`, data),
+    input: (
+      project_id: string,
+      session_id: string,
+      data: { type: "guidance" | "hypothesis" | "note"; kind?: string; text: string; title?: string }
+    ) =>
+      post<{ saved: Record<string, unknown>; session: CoordinatorSession; applied_to_live_session: boolean }>(
+        `/api/projects/${q(project_id)}/coordinator/sessions/${q(session_id)}/input`, data
+      ),
+  },
+
+  collaboration: {
+    hypotheses: (project_id: string) =>
+      request<{ hypotheses: Hypothesis[] }>(`/api/projects/${q(project_id)}/hypotheses`, { cache: "no-store" })
+        .then((d) => d.hypotheses),
+    createHypothesis: (project_id: string, data: { statement: string; rationale?: string; priority?: number; variables?: string[] }) =>
+      post<Hypothesis>(`/api/projects/${q(project_id)}/hypotheses`, data),
+    updateHypothesis: (
+      project_id: string,
+      hypothesis_id: string,
+      data: Partial<Pick<Hypothesis, "statement" | "rationale" | "priority" | "variables" | "status">> & { status_note?: string }
+    ) => send<Hypothesis>(`/api/projects/${q(project_id)}/hypotheses/${q(hypothesis_id)}`, "PATCH", data),
+    deleteHypothesis: (project_id: string, hypothesis_id: string) =>
+      request<null>(`/api/projects/${q(project_id)}/hypotheses/${q(hypothesis_id)}`, { method: "DELETE" }),
+    guidance: (project_id: string) =>
+      request<{ guidance: Guidance[] }>(`/api/projects/${q(project_id)}/guidance`, { cache: "no-store" })
+        .then((d) => d.guidance),
+    addGuidance: (project_id: string, data: { kind: GuidanceKind; text: string }) =>
+      post<Guidance>(`/api/projects/${q(project_id)}/guidance`, data),
+    updateGuidance: (project_id: string, guidance_id: string, data: { active?: boolean; text?: string }) =>
+      send<Guidance>(`/api/projects/${q(project_id)}/guidance/${q(guidance_id)}`, "PATCH", data),
+    deleteGuidance: (project_id: string, guidance_id: string) =>
+      request<null>(`/api/projects/${q(project_id)}/guidance/${q(guidance_id)}`, { method: "DELETE" }),
+    checkpoints: (project_id: string) =>
+      request<CheckpointPolicy>(`/api/projects/${q(project_id)}/checkpoints`, { cache: "no-store" }),
+    setCheckpoints: (project_id: string, policy: Record<string, CheckpointMode>) =>
+      send<CheckpointPolicy>(`/api/projects/${q(project_id)}/checkpoints`, "PUT", { policy }),
   },
 
   claims: {
@@ -223,11 +279,12 @@ export const api = {
 
   notes: {
     list: (project_id: string) =>
-      request<{ notes: { node_id: string; title: string; content: string }[] }>(
-        `/api/notes?project_id=${encodeURIComponent(project_id)}`
+      request<{ notes: ResearcherNote[] }>(
+        `/api/notes?project_id=${encodeURIComponent(project_id)}`,
+        { cache: "no-store" }
       ).then((d) => d.notes),
-    create: (data: { project_id: string; title?: string; content: string }) =>
-      post<{ node_id: string }>("/api/notes", data),
+    create: (data: { project_id: string; title?: string; content: string; kind?: NoteKind }) =>
+      post<ResearcherNote>("/api/notes", data),
   },
 
   demo: {

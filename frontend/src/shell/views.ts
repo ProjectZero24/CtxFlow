@@ -6,6 +6,7 @@ import {
   History,
   LayoutDashboard,
   Library,
+  Lightbulb,
   ListChecks,
   MessageSquare,
   Network,
@@ -15,7 +16,7 @@ import {
 } from "lucide-react";
 
 export type View =
-  | "overview" | "coordinator" | "sources" | "reader" | "gaps" | "evidence" | "graph"
+  | "overview" | "coordinator" | "hypotheses" | "sources" | "reader" | "gaps" | "evidence" | "graph"
   | "memory" | "chat" | "data" | "reports" | "activity";
 
 export interface ViewDef {
@@ -27,7 +28,8 @@ export interface ViewDef {
 
 export const VIEWS: ViewDef[] = [
   { id: "overview", label: "Overview", hint: "Objective, milestones, health and sharing", icon: LayoutDashboard },
-  { id: "coordinator", label: "Coordinator", hint: "Preview and run the next research steps", icon: Workflow },
+  { id: "coordinator", label: "Coordinator", hint: "Plan and run the next research steps with you", icon: Workflow },
+  { id: "hypotheses", label: "Hypotheses", hint: "Your hypotheses, guidance, information and checkpoints", icon: Lightbulb },
   { id: "activity", label: "Activity", hint: "Decisions, experiments and changes over time", icon: History },
   { id: "sources", label: "Sources", hint: "Documents, DOIs and the bibliography", icon: Library },
   { id: "reader", label: "Reader", hint: "Read a paper with its claims highlighted and gaps marked", icon: BookOpen },
@@ -43,7 +45,7 @@ export const VIEWS: ViewDef[] = [
 export const VIEW_BY_ID = Object.fromEntries(VIEWS.map((v) => [v.id, v])) as Record<View, ViewDef>;
 
 export const VIEW_GROUPS: { label: string; views: View[] }[] = [
-  { label: "Project", views: ["overview", "coordinator", "activity"] },
+  { label: "Project", views: ["overview", "coordinator", "hypotheses", "activity"] },
   { label: "Literature", views: ["sources", "reader", "gaps"] },
   { label: "Knowledge", views: ["evidence", "graph", "memory"] },
   { label: "Data", views: ["data"] },

@@ -43,6 +43,7 @@ export interface CoordinatorCandidate {
   tool: string | null;
   rationale: string;
   view: string | null;
+  meta?: Record<string, unknown>;
 }
 
 export interface CoordinatorSelection {
@@ -79,6 +80,7 @@ export interface CoordinatorPreview {
   selector: CoordinatorSelector;
   computed_at?: number;
   next: CoordinatorCandidate;
+  checkpoint?: CheckpointMode | null;
   selection: CoordinatorSelection;
   candidates: CoordinatorCandidate[];
   blocked?: CoordinatorBlocked[];
@@ -98,6 +100,7 @@ export interface CoordinatorUsage {
   research_runs: number;
   max_research_runs: number;
   elapsed_minutes: number;
+  waiting_minutes?: number;
   max_minutes: number;
 }
 
@@ -118,14 +121,57 @@ export interface CoordinatorStep {
   digest_before: string;
   digest_after: string;
   claims_added?: number;
+  meta?: Record<string, unknown>;
+  approved_by?: "researcher";
+}
+
+export type CoordinatorResponse = "approve" | "edit" | "reject" | "choose" | "continue" | "stop";
+
+export interface CoordinatorProposal {
+  proposal_id: string;
+  kind: "action" | "human";
+  key: string;
+  action: string;
+  tool: string | null;
+  rationale: string;
+  view: string | null;
+  meta: Record<string, unknown>;
+  args: Record<string, unknown>;
+  editable: string[];
+  alternatives: CoordinatorCandidate[];
+  blocked: CoordinatorBlocked[];
+  checkpoint: CheckpointMode | null;
+  responses: CoordinatorResponse[];
+  created_at: number;
+}
+
+export interface ResearcherDecision {
+  at: number;
+  proposal_id: string;
+  key: string;
+  action: string;
+  decision: CoordinatorResponse;
+  reason?: string;
+  args?: Record<string, unknown>;
+  alternative_key?: string;
+}
+
+export interface ResearcherInput {
+  at: number;
+  type: "guidance" | "hypothesis" | "note";
+  kind?: string;
+  text?: string;
 }
 
 export interface CoordinatorSession {
   session_id: string;
   project_id: string;
-  status: "running" | "done" | "waiting_human" | "stopped" | "failed" | "no_progress" | "budget_exhausted" | "interrupted";
+  status:
+    | "running" | "awaiting_researcher" | "done" | "waiting_human" | "stopped" | "failed" | "no_progress"
+    | "budget_exhausted" | "interrupted";
   stop_reason: string | null;
   selector: CoordinatorSelector;
+  autonomous?: boolean;
   budgets: CoordinatorBudgets;
   started_at: number;
   ended_at: number | null;
@@ -135,6 +181,70 @@ export interface CoordinatorSession {
   usage?: CoordinatorUsage;
   transitions?: { from: string; to: string; reason: string; at: number }[];
   decision?: (CoordinatorSelection & { blocked: CoordinatorBlocked[]; report: CoordinatorReport; at: number }) | null;
+  proposal?: CoordinatorProposal | null;
+  researcher_decisions?: ResearcherDecision[];
+  researcher_inputs?: ResearcherInput[];
+}
+
+export type CheckpointMode = "ask" | "ask_first_time" | "auto";
+export type HypothesisStatus = "open" | "supported" | "refuted" | "inconclusive" | "parked";
+export type GuidanceKind = "focus" | "exclude" | "instruction";
+export type NoteKind = "note" | "prior_result" | "constraint" | "known_fact" | "data_description";
+
+export interface EvidenceLink {
+  node_id: string;
+  note: string;
+}
+
+export interface HypothesisAssessment {
+  verdict: "supported" | "refuted" | "inconclusive" | "insufficient_evidence" | "undetermined";
+  supports: EvidenceLink[];
+  contradicts: EvidenceLink[];
+  related: EvidenceLink[];
+  method: "model" | "lexical";
+  claims_seen: number;
+  assessed_at: number;
+  warnings: string[];
+  note: string;
+}
+
+export interface Hypothesis {
+  hypothesis_id: string;
+  statement: string;
+  rationale: string;
+  status: HypothesisStatus;
+  status_note?: string;
+  priority: number;
+  variables: string[];
+  created_at: number;
+  updated_at: number;
+  investigations: { at: number; direction: string; query: string; run_id: string | null; claims_added: number; status: string }[];
+  tests: { at: number; analysis_id: string | null; dataset_id: string; operation: string; columns: string[]; status: string }[];
+  assessment: HypothesisAssessment | null;
+  history: { at: number; actor: string; change: string; fields?: string[] }[];
+}
+
+export interface Guidance {
+  guidance_id: string;
+  kind: GuidanceKind;
+  text: string;
+  active: boolean;
+  created_at: number;
+  session_id?: string;
+}
+
+export interface CheckpointPolicy {
+  policy: Record<string, CheckpointMode>;
+  defaults: Record<string, CheckpointMode>;
+  modes: CheckpointMode[];
+}
+
+export interface ResearcherNote {
+  node_id: string;
+  title: string;
+  content: string;
+  kind?: NoteKind;
+  timestamp?: number;
 }
 
 export interface ProjectOverview {

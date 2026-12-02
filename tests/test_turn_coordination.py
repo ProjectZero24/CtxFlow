@@ -75,7 +75,7 @@ class StreamingModel:
 def test_context_window_comes_from_model_preset_env_and_validation():
     assert known_context_window("groq", "openai/gpt-oss-20b") == 131_072
     assert known_context_window("ollama", "qwen3:8b") == 8_192
-    cfg = load_model_config({"GROQ_API_KEY": "k", "RESEARCHOS_MODEL_CONTEXT_WINDOW": "1000000"})
+    cfg = load_model_config({"GEMINI_API_KEY": "k", "RESEARCHOS_MODEL_CONTEXT_WINDOW": "1000000"})
     assert cfg.resolved_context_window == 1_000_000
     with pytest.raises(ModelConfigError):
         ModelConfig(context_window=1000, max_tokens=2048)

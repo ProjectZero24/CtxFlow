@@ -1,8 +1,9 @@
 """Single model gateway for ResearchOS.
 
-This module is the only place in the codebase that imports a provider SDK
-(``openai``), and it does so lazily so a core install without the ``llm``
-extra keeps working. Agents and skills never see a client: they receive a
+This package is the only place in the codebase that imports a provider SDK
+(``openai``, or ``google-genai`` for the ``gemini-native`` provider), and it
+does so lazily so a core install without the ``llm`` extra keeps working.
+Agents and skills never see a client: they receive a
 plain ``(prompt, system="") -> str`` callable.
 
 Configuration is environment-driven (see :data:`PROVIDER_PRESETS` and
@@ -105,7 +106,12 @@ class ModelResponseError(ModelGatewayError):
 
 @dataclass(frozen=True)
 class ProviderPreset:
-    """Connection details for one OpenAI-compatible provider."""
+    """Connection details for one provider.
+
+    Most providers speak the OpenAI chat-completions protocol. ``native``
+    presets are served by an in-gateway adapter that exposes the same client
+    surface over the provider's own SDK (see :mod:`researchos.gateway.gemini_native`).
+    """
 
     base_url: str
     default_model: str
@@ -113,9 +119,41 @@ class ProviderPreset:
     requires_api_key: bool = True
     json_object: bool = True
     json_schema: bool = False
+    # Extra variables accepted for the API key, checked after ``api_key_env``.
+    alt_api_key_envs: Tuple[str, ...] = ()
+    native: bool = False
+    # Default reasoning effort sent with every call (None = provider default).
+    reasoning_effort: Optional[str] = None
+    # Default completion limit; reasoning models spend part of it thinking.
+    default_max_tokens: Optional[int] = None
 
+
+GEMINI_DEFAULT_MODEL = "gemini-4-hydrogen"
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
 
 PROVIDER_PRESETS: Dict[str, ProviderPreset] = {
+    "gemini": ProviderPreset(
+        base_url=GEMINI_OPENAI_BASE_URL,
+        default_model=GEMINI_DEFAULT_MODEL,
+        api_key_env="GEMINI_API_KEY",
+        alt_api_key_envs=("GOOGLE_API_KEY",),
+        json_object=True,
+        json_schema=True,
+        reasoning_effort="low",
+        default_max_tokens=8_192,
+    ),
+    "gemini-native": ProviderPreset(
+        base_url="https://generativelanguage.googleapis.com",
+        default_model=GEMINI_DEFAULT_MODEL,
+        api_key_env="GEMINI_API_KEY",
+        alt_api_key_envs=("GOOGLE_API_KEY",),
+        json_object=True,
+        json_schema=True,
+        native=True,
+        reasoning_effort="low",
+        default_max_tokens=8_192,
+    ),
     "groq": ProviderPreset(
         base_url="https://api.groq.com/openai/v1",
         default_model="openai/gpt-oss-20b",
@@ -153,6 +191,8 @@ PROVIDER_PRESETS: Dict[str, ProviderPreset] = {
         json_schema=False,
     ),
 }
+
+DEFAULT_PROVIDER = "gemini"
 
 
 # Context windows (input + output tokens) of commonly used models, matched by
@@ -227,9 +267,9 @@ class ModelConfig:
     retry storm.
     """
 
-    provider: str = "groq"
-    model_id: str = PROVIDER_PRESETS["groq"].default_model
-    base_url: str = PROVIDER_PRESETS["groq"].base_url
+    provider: str = DEFAULT_PROVIDER
+    model_id: str = PROVIDER_PRESETS[DEFAULT_PROVIDER].default_model
+    base_url: str = PROVIDER_PRESETS[DEFAULT_PROVIDER].base_url
     api_key: Optional[str] = None
     timeout_s: float = 20.0
     max_retries: int = 2
@@ -243,6 +283,8 @@ class ModelConfig:
     # Provider tokens-per-minute allowance; 0 = unknown (learned from the
     # provider's rate-limit errors instead).
     tokens_per_minute: int = 0
+    # Reasoning effort for thinking models (None = provider default).
+    reasoning_effort: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDER_PRESETS:
@@ -275,6 +317,11 @@ class ModelConfig:
             )
         if self.tokens_per_minute < 0:
             raise ModelConfigError("RESEARCHOS_MODEL_TPM must be >= 0")
+        if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORTS:
+            raise ModelConfigError(
+                "RESEARCHOS_MODEL_REASONING_EFFORT must be one of "
+                + ", ".join(sorted(REASONING_EFFORTS)) + " or 'default'"
+            )
 
     @property
     def resolved_context_window(self) -> int:
@@ -345,13 +392,21 @@ def load_model_config(env: Optional[Mapping[str, str]] = None) -> ModelConfig:
     Recognised variables:
 
     ``RESEARCHOS_MODEL_PROVIDER``
-        ``groq`` (default), ``ollama``, ``nvidia``, ``openrouter`` or ``hf``.
+        ``gemini`` (default; Gemini's OpenAI-compatible endpoint),
+        ``gemini-native`` (the ``google-genai`` SDK), ``groq``, ``ollama``,
+        ``nvidia``, ``openrouter`` or ``hf``. Gemini reads ``GEMINI_API_KEY``
+        (or ``GOOGLE_API_KEY``).
     ``RESEARCHOS_MODEL_ID``
         Provider model id; defaults to the preset.
+    ``RESEARCHOS_MODEL_REASONING_EFFORT``
+        ``none``/``minimal``/``low``/``medium``/``high``/``xhigh`` for thinking
+        models, or ``default`` to send nothing. Gemini presets default to
+        ``low``; other providers send nothing unless set.
     ``RESEARCHOS_MODEL_TIMEOUT_S``
         Per-request timeout in seconds; default ``20``.
     ``RESEARCHOS_MODEL_MAX_TOKENS``
-        Maximum completion length in tokens; default ``2048``.
+        Maximum completion length in tokens; default ``2048`` (``8192`` for
+        Gemini, whose thinking tokens count toward the limit).
     ``RESEARCHOS_MODEL_CONTEXT_WINDOW``
         Total context window the provider serves (prompt + completion), in
         tokens. Defaults to the known window of the model id; set it when the
@@ -368,7 +423,7 @@ def load_model_config(env: Optional[Mapping[str, str]] = None) -> ModelConfig:
     """
 
     values = _read_env(env)
-    provider = str(values.get("RESEARCHOS_MODEL_PROVIDER") or "groq").strip().lower()
+    provider = str(values.get("RESEARCHOS_MODEL_PROVIDER") or DEFAULT_PROVIDER).strip().lower()
     preset = PROVIDER_PRESETS.get(provider)
     if preset is None:
         raise ModelConfigError(
@@ -378,9 +433,11 @@ def load_model_config(env: Optional[Mapping[str, str]] = None) -> ModelConfig:
 
     model_id = str(values.get("RESEARCHOS_MODEL_ID") or preset.default_model).strip()
     base_url = str(values.get("RESEARCHOS_MODEL_BASE_URL") or preset.base_url).strip()
-    raw_key = values.get("RESEARCHOS_MODEL_API_KEY") or (
-        values.get(preset.api_key_env) if preset.api_key_env else None
-    )
+    raw_key = values.get("RESEARCHOS_MODEL_API_KEY")
+    for key_env in (preset.api_key_env, *preset.alt_api_key_envs):
+        if raw_key or not key_env:
+            continue
+        raw_key = values.get(key_env)
     api_key = str(raw_key).strip() if raw_key else None
 
     if preset.requires_api_key and not api_key:
@@ -393,11 +450,20 @@ def load_model_config(env: Optional[Mapping[str, str]] = None) -> ModelConfig:
     if not preset.requires_api_key and not api_key:
         api_key = "ollama"
 
+    raw_effort = str(values.get("RESEARCHOS_MODEL_REASONING_EFFORT") or "").strip().lower()
+    if not raw_effort:
+        reasoning_effort = preset.reasoning_effort
+    elif raw_effort == "default":
+        reasoning_effort = None
+    else:
+        reasoning_effort = raw_effort
+
     return ModelConfig(
         provider=provider,
         model_id=model_id,
         base_url=base_url,
         api_key=api_key,
+        reasoning_effort=reasoning_effort,
         timeout_s=_parse_float(
             values.get("RESEARCHOS_MODEL_TIMEOUT_S"),
             20.0,
@@ -410,7 +476,7 @@ def load_model_config(env: Optional[Mapping[str, str]] = None) -> ModelConfig:
         ),
         max_tokens=_parse_int(
             values.get("RESEARCHOS_MODEL_MAX_TOKENS"),
-            DEFAULT_MAX_OUTPUT_TOKENS,
+            preset.default_max_tokens or DEFAULT_MAX_OUTPUT_TOKENS,
             "RESEARCHOS_MODEL_MAX_TOKENS",
         ),
         context_window=_parse_int(
@@ -436,6 +502,7 @@ _PRIMARY_ONLY_SETTINGS = (
     "RESEARCHOS_MODEL_API_KEY",
     "RESEARCHOS_MODEL_CONTEXT_WINDOW",
     "RESEARCHOS_MODEL_TPM",
+    "RESEARCHOS_MODEL_REASONING_EFFORT",
 )
 
 
@@ -614,7 +681,13 @@ def _is_auth_error(exc: BaseException) -> bool:
 
 _LIMIT_TOKENS_RE = re.compile(r"\blimit\D{0,3}(\d[\d,]*)", re.IGNORECASE)
 _REQUESTED_TOKENS_RE = re.compile(r"\brequested\D{0,3}(\d[\d,]*)", re.IGNORECASE)
-_TOO_LARGE_MARKERS = ("request too large", "reduce your message size", "request_too_large")
+_TOO_LARGE_MARKERS = (
+    "request too large",
+    "reduce your message size",
+    "request_too_large",
+    # Gemini: "The input token count (N) exceeds the maximum number of tokens allowed (M)."
+    "exceeds the maximum number of tokens",
+)
 
 
 def _token_count_in(pattern: "re.Pattern[str]", message: str) -> Optional[int]:
@@ -750,6 +823,16 @@ class ModelGateway:
                 return self._client
             if self._closed:
                 raise ModelGatewayError("model gateway is closed")
+            preset = PROVIDER_PRESETS.get(self.config.provider)
+            if preset is not None and preset.native:
+                from researchos.gateway.gemini_native import GeminiNativeClient
+
+                self._client = GeminiNativeClient(
+                    api_key=self.config.api_key,
+                    timeout_s=self.config.timeout_s,
+                    base_url=self.config.base_url,
+                )
+                return self._client
             try:
                 from openai import OpenAI
             except ImportError as exc:  # pragma: no cover - depends on extras
@@ -1008,6 +1091,8 @@ class ModelGateway:
             "temperature": temp,
             "max_tokens": token_limit,
         }
+        if self.config.reasoning_effort:
+            kwargs["reasoning_effort"] = self.config.reasoning_effort
         if response_format is not None:
             kwargs["response_format"] = response_format
 
@@ -1204,6 +1289,8 @@ class ModelGateway:
             "max_tokens": token_limit,
             "stream": True,
         }
+        if self.config.reasoning_effort:
+            kwargs["reasoning_effort"] = self.config.reasoning_effort
 
         reservation = self._reserve(estimated_prompt + token_limit)
         started = self._clock()

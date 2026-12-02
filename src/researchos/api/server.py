@@ -46,6 +46,7 @@ from researchos.api.routes import artifacts as artifacts_routes
 from researchos.api.routes import chat as chat_routes
 from researchos.api.routes import claims as claims_routes
 from researchos.api.routes import coordinator as coordinator_routes
+from researchos.api.routes import collaboration as collaboration_routes
 from researchos.api.routes import datasets as datasets_routes
 from researchos.api.routes import notes as notes_routes
 from researchos.api.routes import papers as papers_routes
@@ -67,6 +68,7 @@ from researchos.harness import ToolHarness
 from researchos.coordinator import CoordinatorManager
 from researchos.workstation import Workstation
 from researchos.activity import ActivityLog
+from researchos.collaboration import ResearcherCollaboration, make_assess_skill
 from researchos.orchestration.research_tasks import ResearchLimits
 from researchos.orchestration.turn_router import RouteDecision, decide_route
 from researchos.orchestration.workflow import synthesis_capable, build_orchestrator
@@ -206,6 +208,12 @@ def create_app(
             context_provider=state.get("context_provider"),
             memory_loop=memory_loop,
         )
+        collaboration = state.get("collaboration")
+        if collaboration is not None:
+            try:
+                workflow.researcher_context = collaboration.context_text(project_id)
+            except Exception:  # noqa: BLE001 - researcher context is background, never required
+                logger.warning("Could not load researcher context for %s", project_id)
 
         def execute(
             on_event: Optional[Callable[[Dict[str, Any]], None]],
@@ -568,6 +576,27 @@ def create_app(
         state["workstation"] = workstation
         app.state.workstation = workstation
         state["activity"] = ActivityLog(workstation.store)
+        collaboration = ResearcherCollaboration(workstation.store, state["activity"])
+        state["collaboration"] = collaboration
+        if not skill_registry.has_skill("hypothesis_assess"):
+            skill_registry.register_function(
+                name="hypothesis_assess",
+                fn=make_assess_skill(collaboration, workspace.get_graph, llm=llm),
+                description=(
+                    "Link project claims to a researcher hypothesis and propose (not set) a verdict."
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "project_id": {"type": "string"},
+                        "hypothesis_id": {"type": "string"},
+                        "claims_seen": {"type": "integer", "minimum": 0},
+                    },
+                    "required": ["project_id", "hypothesis_id"],
+                },
+                output_schema={"type": "object"},
+                tags=["research", "hypothesis"],
+            )
 
         tool_harness = ToolHarness(skill_registry)
         state["tool_harness"] = tool_harness
@@ -617,6 +646,7 @@ def create_app(
         artifacts_routes.set_app_state(state)
         claims_routes.set_app_state(state)
         coordinator_routes.set_app_state(state)
+        collaboration_routes.set_app_state(state)
 
         yield
 
@@ -673,6 +703,7 @@ def create_app(
     app.include_router(artifacts_routes.router)
     app.include_router(claims_routes.router)
     app.include_router(coordinator_routes.router)
+    app.include_router(collaboration_routes.router)
 
     # Root & Health Endpoints
     @app.get("/health", response_model=HealthResponse, tags=["system"])
@@ -959,8 +990,51 @@ def create_app(
 
         return EventSourceResponse(event_generator())
 
+    def _capture_researcher_input(project_id: str, capture: Dict[str, str]) -> str:
+        """Save researcher input typed in chat and steer any live coordinator session."""
+        collaboration = state.get("collaboration")
+        if collaboration is None:
+            return "Researcher input cannot be saved in this deployment."
+        kind_type, kind, text = capture["type"], capture.get("kind") or "", capture["text"]
+        try:
+            if kind_type == "hypothesis":
+                saved = collaboration.create_hypothesis(project_id, statement=text)
+                entry = {"type": "hypothesis", "hypothesis_id": saved["hypothesis_id"], "text": text[:300]}
+                reply = (f"Saved your hypothesis (`{saved['hypothesis_id']}`). The coordinator will look "
+                         "for supporting **and** challenging evidence, link what it finds, and propose a "
+                         "verdict for you to confirm in the **Hypotheses** view.")
+            elif kind_type == "guidance":
+                saved = collaboration.add_guidance(project_id, kind=kind, text=text)
+                entry = {"type": "guidance", "guidance_id": saved["guidance_id"], "kind": kind, "text": text}
+                effect = {"focus": "added to research queries",
+                          "exclude": "passed to synthesis as something to de-emphasise",
+                          "instruction": "passed to synthesis and shown to the coordinator"}[kind]
+                reply = f"Saved your {kind} guidance; it is {effect} from now on."
+            else:
+                from researchos.api.routes.notes import create_researcher_note
+
+                node = create_researcher_note(project_id, text, kind=kind or "note")
+                entry = {"type": "note", "node_id": node.id, "kind": kind, "text": text[:300]}
+                reply = (f"Saved your {kind.replace('_', ' ')} as researcher-provided information "
+                         f"(`{node.id}`). Answers can draw on it and will label it as yours.")
+        except ValueError as exc:
+            return f"I could not save that: {exc}"
+        manager: Optional[CoordinatorManager] = state.get("coordinator")
+        if manager is not None:
+            live = next((s for s in manager.list(project_id, limit=1)
+                         if s.get("status") in ("running", "awaiting_researcher")), None)
+            if live is not None:
+                try:
+                    manager.add_input(project_id, live["session_id"], entry)
+                    reply += f" The live coordinator session (`{live['session_id']}`) will use it on its next step."
+                except Exception:  # noqa: BLE001 - the input itself is saved
+                    pass
+        return reply
+
     def _coordinator_answer(project_id: str, decision: RouteDecision) -> str:
         """Plain-language answer for a project-coordination turn."""
+        if decision.action == "capture" and decision.capture:
+            return _capture_researcher_input(project_id, decision.capture)
         manager: Optional[CoordinatorManager] = state.get("coordinator")
         if manager is None:
             return "The project coordinator is not available in this deployment."
@@ -968,14 +1042,15 @@ def create_app(
             try:
                 session = manager.start(project_id)
             except Exception as exc:  # noqa: BLE001 - explained to the user
-                return f"I could not start an autonomous session: {exc}"
+                return f"I could not start a coordinator session: {exc}"
             budgets = session.get("budgets") or {}
             return (
-                f"Started an autonomous coordinator session (`{session.get('session_id')}`). "
+                f"Started a coordinator session (`{session.get('session_id')}`) that works with you. "
                 f"It will take up to {budgets.get('max_steps', '?')} steps within "
-                f"{budgets.get('max_minutes', '?')} minutes and stops when the objective is "
-                "served, a step needs your decision, or a budget runs out. Follow it in the "
-                "**Coordinator** view."
+                f"{budgets.get('max_minutes', '?')} minutes, pausing for your approval at the "
+                "project's checkpoints (by default before research runs and reports) and whenever "
+                "a step needs your decision. You can add hypotheses, guidance or notes while it "
+                "runs. Follow it in the **Coordinator** view."
             )
         try:
             preview = manager.preview(project_id)
