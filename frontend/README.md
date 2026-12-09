@@ -42,7 +42,7 @@ explorer or the command palette.
 
 - Explorer groups: Project (Overview, Coordinator, Activity), Literature (Sources),
   Knowledge (Evidence, Graph, Memory), Data, Documents (Reports), Ask (chat), and
-  recent runs. The `+` button adds papers, documents, notes or the demo corpus.
+  recent runs. The `+` button adds papers, documents or notes.
 - Inspector: selecting a chat citation, an Evidence claim or a graph node shows its
   provenance chain, superseded claims, contradictions and sources.
 - Command palette (`Ctrl+K` / `⌘K`): open views, add material, switch or create

@@ -8,7 +8,7 @@ from typing import Any, Dict, List
 import pytest
 
 from ctxflow import CtxFlow
-from researchos.demo import load_corpus, seed_demo_corpus
+from tests.graph_fixtures import load_sample_papers, seed_sample_corpus
 from researchos.orchestration.workflow import (
     ResearchGraph,
     ResearchWorkflow,
@@ -39,7 +39,7 @@ class _MalformedModel(_FailingModel):
 def corpus(monkeypatch) -> CtxFlow:
     monkeypatch.setenv("RESEARCHOS_EXTERNAL_SEARCH", "off")
     ctxflow = CtxFlow()
-    seed_demo_corpus(ctxflow, project_id="demo", papers=load_corpus()[:3])
+    seed_sample_corpus(ctxflow, project_id="demo", papers=load_sample_papers()[:3])
     return ctxflow
 
 

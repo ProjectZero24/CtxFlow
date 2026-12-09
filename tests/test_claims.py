@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from ctxflow import CtxFlow
 from researchos.api.server import create_app
 from researchos.claims import ClaimError, list_claims, review_claim
-from researchos.demo import load_corpus, seed_demo_corpus
+from tests.graph_fixtures import load_sample_papers, seed_sample_corpus, seed_via_api
 from researchos.orchestration.workflow import ResearchWorkflow
 from researchos.persistence import ResearchWorkspace
 from researchos.project_store import ProjectStore
@@ -24,10 +24,10 @@ def client(tmp_path, monkeypatch):
 
 
 def _seed(client, project="claims"):
-    assert client.post("/api/demo/seed", json={"project_id": project}).status_code == 200
+    seed_via_api(client, project)
 
 
-def test_demo_claims_carry_provenance(client):
+def test_seeded_claims_carry_provenance(client):
     _seed(client)
     body = client.get("/api/claims", params={"project_id": "claims", "limit": 500}).json()
 
@@ -35,7 +35,7 @@ def test_demo_claims_carry_provenance(client):
     claim = body["claims"][0]
     assert claim["origin"] == "author_reported"
     assert claim["review_status"] == "unreviewed"
-    assert claim["extraction_method"] == "demo_abstract_split"
+    assert claim["extraction_method"] == "sentence_split"
     assert claim["extractor_version"]
     assert claim["section"] == "abstract"
     assert claim["source_ids"]
@@ -109,7 +109,7 @@ def test_review_rejects_sources_bad_decisions_and_other_projects(client):
 def test_rejected_claims_are_not_citable_or_packed(tmp_path, monkeypatch):
     monkeypatch.setenv("RESEARCHOS_EXTERNAL_SEARCH", "off")
     ctxflow = CtxFlow()
-    seed_demo_corpus(ctxflow, project_id="demo", papers=load_corpus()[:3])
+    seed_sample_corpus(ctxflow, project_id="demo", papers=load_sample_papers()[:3])
     query = "What does the research say about long-context retrieval?"
     baseline = ResearchWorkflow(ctxflow).run(query, run_id="r1", project_id="demo")
     target = next(

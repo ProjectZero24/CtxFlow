@@ -11,7 +11,7 @@ This was a targeted static review of the researcher-facing evidence/reporting pa
 
 ### High — The registered literature-review tool can include claims a researcher rejected
 
-The API registers `ReviewWriterSkill.write_review` as the `review_writer` tool ([server.py](src/researchos/api/server.py#L525)). The writer retrieves generic graph results directly through `CtxFlow.query` and groups claim nodes for synthesis ([review_writer.py](src/researchos/skills/review_writer.py#L142), [review_writer.py](src/researchos/skills/review_writer.py#L156)). The query engine excludes superseded node status, but does not inspect the claim's `review_status` metadata ([query.py](src/ctxflow/query.py#L91)). Consequently, a claim marked `review_status="rejected"` can be included in the review prompt, output, and references.
+The API registers `ReviewWriterSkill.write_review` as the `review_writer` tool ([server.py](../../src/researchos/api/server.py#L525)). The writer retrieves generic graph results directly through `CtxFlow.query` and groups claim nodes for synthesis ([review_writer.py](../../src/researchos/skills/review_writer.py#L142), [review_writer.py](../../src/researchos/skills/review_writer.py#L156)). The query engine excludes superseded node status, but does not inspect the claim's `review_status` metadata ([query.py](../../src/ctxflow/query.py#L91)). Consequently, a claim marked `review_status="rejected"` can be included in the review prompt, output, and references.
 
 **Researcher impact:** A claim explicitly rejected during evidence review may reappear as ordinary literature-review material. This conflicts with the report composer, which filters rejected claims through the shared report-evidence policy.
 
@@ -21,7 +21,7 @@ The API registers `ReviewWriterSkill.write_review` as the `review_writer` tool (
 
 ### Medium — Short research topics silently disable topic filtering
 
-`topic_tokens` only recognizes alphanumeric tokens of at least three characters ([report_policy.py](src/researchos/report_policy.py#L33)). When the topic has no resulting tokens, every source receives a score of zero; the selector then skips its topic-match filter because that filter runs only when tokens exist ([report_policy.py](src/researchos/report_policy.py#L136)). Sources are consequently selected from the full set in ascending timestamp order, with no warning ([report_policy.py](src/researchos/report_policy.py#L142)).
+`topic_tokens` only recognizes alphanumeric tokens of at least three characters ([report_policy.py](../../src/researchos/report_policy.py#L33)). When the topic has no resulting tokens, every source receives a score of zero; the selector then skips its topic-match filter because that filter runs only when tokens exist ([report_policy.py](../../src/researchos/report_policy.py#L136)). Sources are consequently selected from the full set in ascending timestamp order, with no warning ([report_policy.py](../../src/researchos/report_policy.py#L142)).
 
 **Researcher impact:** Common short topics or acronyms such as “AI” and “ML” can yield an unscoped report containing unrelated sources; with the current tie-break, older sources are preferred. A direct check confirmed `topic_tokens("AI") == set()`.
 
@@ -29,7 +29,7 @@ The API registers `ReviewWriterSkill.write_review` as the `review_writer` tool (
 
 ### Medium — The legacy review writer returns graph-node references, not source-level citations
 
-`ReviewWriterSkill` documents `max_sources` as a source limit, but passes it as `k` to a query that ranks all graph nodes ([review_writer.py](src/researchos/skills/review_writer.py#L118), [review_writer.py](src/researchos/skills/review_writer.py#L142)). Its references are then built from every returned node, using the node ID, type, summary, tags, and raw metadata rather than resolving claim provenance to a source record ([review_writer.py](src/researchos/skills/review_writer.py#L180), [review_writer.py](src/researchos/skills/review_writer.py#L354)). This differs from the source registry, which maintains stable citation keys and bibliographic metadata ([sources.py](src/researchos/sources.py#L104), [sources.py](src/researchos/sources.py#L346)).
+`ReviewWriterSkill` documents `max_sources` as a source limit, but passes it as `k` to a query that ranks all graph nodes ([review_writer.py](../../src/researchos/skills/review_writer.py#L118), [review_writer.py](../../src/researchos/skills/review_writer.py#L142)). Its references are then built from every returned node, using the node ID, type, summary, tags, and raw metadata rather than resolving claim provenance to a source record ([review_writer.py](../../src/researchos/skills/review_writer.py#L180), [review_writer.py](../../src/researchos/skills/review_writer.py#L354)). This differs from the source registry, which maintains stable citation keys and bibliographic metadata ([sources.py](../../src/researchos/sources.py#L104), [sources.py](../../src/researchos/sources.py#L346)).
 
 **Researcher impact:** Claim nodes consume the same result budget as papers, so `max_sources` does not guarantee that many papers. The returned reference list can contain internal claim IDs instead of one resolvable scholarly citation per source, making reviews harder to verify or reuse.
 

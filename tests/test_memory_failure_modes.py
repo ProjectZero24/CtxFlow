@@ -12,7 +12,7 @@ import pytest
 from ctxflow import CtxFlow
 from ctxflow.memory import InMemoryMemoryStore
 from ctxflow.memory.store import Memory, MemoryType
-from researchos.demo import load_corpus, seed_demo_corpus
+from tests.graph_fixtures import load_sample_papers, seed_sample_corpus, seed_via_api
 from researchos.memory.context import MemoryContextProvider
 from researchos.orchestration import workflow as workflow_module
 from researchos.orchestration.workflow import (
@@ -31,7 +31,7 @@ if maybe_langgraph_available():
 def corpus(monkeypatch) -> CtxFlow:
     monkeypatch.setenv("RESEARCHOS_EXTERNAL_SEARCH", "off")
     ctxflow = CtxFlow()
-    seed_demo_corpus(ctxflow, project_id="demo", papers=load_corpus()[:3])
+    seed_sample_corpus(ctxflow, project_id="demo", papers=load_sample_papers()[:3])
     return ctxflow
 
 
@@ -269,7 +269,7 @@ def test_stream_api_reports_memory_fields_and_isolates_projects(tmp_path, monkey
     asyncio.run(seed())
     workspace = ResearchWorkspace(data_dir=tmp_path)
     with TestClient(create_app(workspace=workspace, memory_store=store)) as client:
-        client.post("/api/demo/seed", json={"project_id": "proj-a"})
+        seed_via_api(client, "proj-a")
         done = None
         current = None
         with client.stream(

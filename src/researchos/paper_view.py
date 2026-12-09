@@ -139,20 +139,6 @@ def highlight_kind(claim: Dict[str, Any]) -> str:
 def fallback_text(node: Any) -> Optional[Dict[str, Any]]:
     """Text recoverable from older sources ingested before texts were stored."""
     metadata = node.metadata or {}
-    if metadata.get("demo_corpus"):
-        try:
-            from researchos.demo import load_corpus
-
-            for record in load_corpus():
-                same = (
-                    (metadata.get("demo_id") and record.get("demo_id") == metadata.get("demo_id"))
-                    or (metadata.get("arxiv_id") and record.get("arxiv_id") == metadata.get("arxiv_id"))
-                    or str(record.get("title") or "").strip() == str(metadata.get("title") or "").strip()
-                )
-                if same and record.get("abstract"):
-                    return {"kind": "abstract", "text": str(record["abstract"])}
-        except Exception:  # noqa: BLE001 - corpus is optional
-            pass
     if metadata.get("abstract"):
         return {"kind": "abstract", "text": str(metadata["abstract"])}
     # Uploads kept the first 5,000 characters after a "Paper: <title>" line.

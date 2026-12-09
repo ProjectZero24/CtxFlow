@@ -1,9 +1,8 @@
 """Tests for the LangGraph orchestrator engine.
 
-These run the real eight-stage workflow over a slice of the checked-in demo
-corpus (real arXiv papers, no network) and assert the graph-specific
-guarantees: node topology, checkpointing, guardrail short-circuit, and a
-bounded repair loop.
+These run the real eight-stage workflow over a small offline sample corpus
+and assert the graph-specific guarantees: node topology, checkpointing,
+guardrail short-circuit, and a bounded repair loop.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ from typing import Any, Dict, List
 import pytest
 
 from ctxflow import CtxFlow
-from researchos.demo import load_corpus, seed_demo_corpus
+from tests.graph_fixtures import load_sample_papers, seed_sample_corpus, seed_via_api
 from researchos.orchestration.workflow import (
     STAGES,
     ResearchGraph,
@@ -31,10 +30,10 @@ QUERY = "What does the research say about long-context retrieval?"
 
 @pytest.fixture()
 def corpus(monkeypatch) -> CtxFlow:
-    """A small, offline graph of real papers."""
+    """A small, offline graph of sample papers."""
     monkeypatch.setenv("RESEARCHOS_EXTERNAL_SEARCH", "off")
     ctxflow = CtxFlow()
-    seed_demo_corpus(ctxflow, project_id="demo", papers=load_corpus()[:3])
+    seed_sample_corpus(ctxflow, project_id="demo", papers=load_sample_papers()[:3])
     return ctxflow
 
 
@@ -288,8 +287,8 @@ def test_laya_memory_context_reaches_synthesis(corpus, engine, owned_loop):
 
 
 def test_stream_api_reports_engine(client):
-    """The demo endpoint runs the graph and reports which engine served it."""
-    client.post("/api/demo/seed", json={"project_id": "stream-engine"})
+    """The stream endpoint runs the graph and reports which engine served it."""
+    seed_via_api(client, "stream-engine")
 
     import json
 

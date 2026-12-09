@@ -32,6 +32,16 @@ MODEL_ENV_VARS = (
     "HF_TOKEN",
 )
 
+DATABASE_ENV_VARS = (
+    "RESEARCHOS_GRAPH_BACKEND",
+    "RESEARCHOS_MEMORY_ENABLED",
+    "DB_HOST",
+    "DB_PORT",
+    "DB_NAME",
+    "DB_USER",
+    "DB_PASSWORD",
+)
+
 
 @pytest.fixture(autouse=True)
 def isolate_model_environment(monkeypatch, tmp_path):
@@ -41,7 +51,7 @@ def isolate_model_environment(monkeypatch, tmp_path):
     # when a test imports the server lazily from inside a fixture.
     import researchos.api.server  # noqa: F401
 
-    for name in MODEL_ENV_VARS:
+    for name in MODEL_ENV_VARS + DATABASE_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
 
     # ``create_app()`` without an injected workspace persists to

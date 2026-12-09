@@ -13,8 +13,6 @@ from starlette.concurrency import run_in_threadpool
 
 from ctxflow.models import NodeStatus
 from researchos.api.schemas import (
-    DemoSeedRequest,
-    DemoSeedResponse,
     DoiResolveRequest,
     EdgeResponse,
     GraphDataResponse,
@@ -31,7 +29,6 @@ from researchos.api.graph_revision import bump_graph_revision, get_graph_revisio
 from researchos.claim_identity import ClaimIndex, ingest_claim
 from researchos.claims import SENTENCE_SPLIT_VERSION, claim_provenance
 from researchos.graph_quality import graph_quality
-from researchos.demo import seed_demo_corpus
 from researchos.ingest import (
     MAX_INGEST_BYTES,
     IngestError,
@@ -116,30 +113,6 @@ def _find_identity(
 ) -> Optional[str]:
     """Return an existing source with the same DOI, arXiv id, URL or title and year."""
     return find_source(ctxflow, doi=doi, arxiv_id=arxiv_id, url=url, title=title, year=year)
-
-
-@router.post("/demo/seed", response_model=DemoSeedResponse)
-async def seed_demo(request: DemoSeedRequest) -> DemoSeedResponse:
-    """Load the checked-in demo corpus into the graph (idempotent)."""
-    ctxflow = _resolve_ctxflow(request.project_id)
-
-    try:
-        stats = seed_demo_corpus(ctxflow, project_id=request.project_id)
-        _save_graph(request.project_id)
-        total = stats["papers_ingested"] + stats["papers_skipped"]
-        return DemoSeedResponse(
-            **stats,
-            message=(
-                f"Demo corpus ready: ingested {stats['papers_ingested']} paper(s) "
-                f"and {stats['claims_ingested']} claim(s); skipped "
-                f"{stats['papers_skipped']} of {total} already present. "
-                f"{stats.get('superseded_claims', 0)} superseded and "
-                f"{stats.get('contested_claims', 0)} contested claim(s)."
-            ),
-        )
-    except Exception as exc:
-        logger.error("Demo seed failed: %s", exc, exc_info=True)
-        raise HTTPException(500, detail=str(exc))
 
 
 @router.post("/papers/ingest", response_model=PaperIngestResponse)

@@ -10,7 +10,7 @@ import pytest
 
 from ctxflow import CtxFlow
 from researchos.context_window import ContextProfile, allocate, fit_request_limit, resolve_profile
-from researchos.demo import load_corpus, seed_demo_corpus
+from tests.graph_fixtures import load_sample_papers, seed_sample_corpus
 from researchos.gateway import (
     ModelConfig,
     ModelConfigError,
@@ -37,7 +37,7 @@ HISTORY = [{"query": "How does graph memory compare with vector RAG?", "answer":
 def corpus(monkeypatch) -> CtxFlow:
     monkeypatch.setenv("RESEARCHOS_EXTERNAL_SEARCH", "off")
     ctxflow = CtxFlow()
-    seed_demo_corpus(ctxflow, project_id="demo", papers=load_corpus()[:3])
+    seed_sample_corpus(ctxflow, project_id="demo", papers=load_sample_papers()[:3])
     return ctxflow
 
 

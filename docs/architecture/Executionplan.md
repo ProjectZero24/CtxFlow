@@ -3,10 +3,12 @@
 **Status:** Working plan; architecture is based on the checked-out code, not a claim
 that the current branch is production-ready.  
 **Verified:** 23 November 2026  
-**Branch / HEAD:** `feat/adithyan-evidence` / `568de7e`  
+**Reorganized:** 6 December 2026 (folder layout only; status claims below are from the
+23 November check unless explicitly updated)  
+**Branch / HEAD at verification:** `feat/adithyan-evidence` / `568de7e`  
 **Authoritative for:** Implementation sequencing from the current branch to the
 complete research workstation. Product vision and principles remain in
-[`read.md`](read.md).
+[`read.md`](../product/read.md).
 
 ## 1. Executive decision
 
@@ -45,13 +47,13 @@ availability fallback, not evidence that the learned Laya model was evaluated.
 
 ### Checkout
 
-- The working tree is not clean. `README.md` and multiple application files are
-  modified; several documentation files are deleted; new Laya and planning
-  files are untracked. These are existing user changes and must be preserved.
-- `docs/ctxflow_s7_rollback.md` and `docs/team/{ABINAV,ADITHYAN,CHRISTO,HARIKESH}.md`
-  are deleted in this worktree. Some current documentation still points to them.
-- Do not treat commit `568de7e` alone as the implementation being assessed, and
-  do not restore or discard those worktree changes without an explicit request.
+- This plan was written against a working tree that contained uncommitted user
+  changes. Treat those as historical context; check `git status` for the current
+  worktree before acting on any statement below.
+- Some documentation referenced here has since been deleted or moved. The live
+  documentation index is [`docs/README.md`](../README.md).
+- Do not treat a single commit as the implementation being assessed, and do not
+  restore or discard worktree changes without an explicit request.
 
 ### Validation performed for this assessment
 
@@ -69,32 +71,37 @@ provider, restore, or production deployment was exercised.
 | Area | Verified behavior | Boundary / remaining proof |
 |---|---|---|
 | API and workspace | FastAPI `create_app`; projects use `ResearchWorkspace`; `/api/stream` executes a research run, emits events, and saves the run result. | Verify deployment filesystem/database durability and restore procedure separately. |
-| Orchestration | Shared eight-stage workflow: `plan → retrieve → read → memory → pack → synthesize → verify → persist`. LangGraph is preferred unless `RESEARCHOS_ORCHESTRATOR=sequential` or LangGraph is unavailable. | ADR-001 still says proposed and forbids adding LangGraph before approval; this conflicts with the shipped dependency and default. |
+| Orchestration | Shared eight-stage workflow: `plan → retrieve → read → memory → pack → synthesize → verify → persist`. LangGraph is preferred unless `RESEARCHOS_ORCHESTRATOR=sequential` or LangGraph is unavailable. | ADR-001 is **ACCEPTED** and records LangGraph as the default with `ResearchWorkflow` as the explicit fallback. |
 | Graph checkpoint | `ResearchGraph` creates `MemorySaver`/`InMemorySaver` by default, keyed by `run_id`. | In-memory only; not a persistent resume guarantee across process restart. |
 | Durable memory | `create_app` accepts an injected `memory_store`; provider creation is opt-in through `RESEARCHOS_MEMORY_ENABLED`. When enabled without an injected store, the lifespan now builds and closes `PostgresMemoryRuntime` and exposes `app.state.memory_status`. | Live PostgreSQL wiring has only been exercised with a fake runtime in tests; verify against a real staging database in P3. |
 | Context selection | Greedy provider by default; `LAYA_CONTEXT_SELECTION` selects `LayaMemoryContextProvider`. Project ID, task profile, required skills, prior context IDs, and a fraction of run token budget are passed into retrieval. | Laya quality/latency on representative labeled queries is not established by mocked/heuristic tests. |
 | Degraded memory | Memory lookup failure adds an alert and allows the research run to continue. | Keep degraded status visible to clients and operators; do not silently interpret it as a successful memory lookup. |
 | Evidence and reasoning | The workflow packs graph/evidence context, calls structured synthesis, verifies citations, and exposes result/event fields. Memory is additional background, not a citable source. | Measure citation support and source coverage on a fixed evaluation set. |
-| Acquisition | Literature search, arXiv MCP with HTTP fallback, web search, source fetching, paper reading, and a checked-in demo corpus exist. | Provider outages, licensing, source-version provenance, and ingestion quality need explicit release checks. |
+| Acquisition | Literature search, arXiv MCP with HTTP fallback, web search, source fetching, and paper reading exist. | Provider outages, licensing, source-version provenance, and ingestion quality need explicit release checks. |
 | Tool harness | `SkillRegistry` validates typed skill inputs; `ToolHarness` validates a bounded task DAG, runs independent registered skills concurrently, passes outputs only through declared references, and records completed/failed/blocked outcomes. The workstation engines below are registered as allowlisted skills, so a plan such as ingest → analyze → chart → compose runs through the harness. | This is an internal execution seam; it is not exposed as an arbitrary-plan HTTP API. No model-supplied code is evaluated. |
 | Workstation engines | `researchos.workstation.Workstation` bundles: versioned datasets (`analytics.py`), a fixed 13-operation statistics catalog and 9 validated transforms, `create_chart(spec)` (`charts.py`), a project source registry with stable BibTeX keys (`sources.py`), document specs → Markdown/HTML/LaTeX/BibTeX with isolated Tectonic/pdflatex compilation, staleness and refresh-rebuild (`artifacts.py`), stored PDFs with page-located text/OCR (`ocr.py`), and a bounded Lean adapter (`proof.py`). REST routes live in `api/routes/datasets.py` and `api/routes/artifacts.py`; the UI has Data and Reports tabs. | XLSX/Parquet need `openpyxl`/`pyarrow`; PDF needs Tectonic or pdflatex; OCR needs Tesseract or Nougat; proof checking needs Lean. Missing tools report `unavailable`. GROBID/Docling, Crossref, DuckDB SQL, Plotly and Pandoc DOCX are not implemented. Lean and Nougat adapters are tested with stubbed subprocesses only. |
-| Vision scope | [`read.md`](read.md) describes the full workstation: claim-level evidence, analytics, visualization, artifacts, and independent workspaces. | See the P5-P8 progress notes below for what is implemented and what remains. |
+| Vision scope | [`read.md`](../product/read.md) describes the full workstation: claim-level evidence, analytics, visualization, artifacts, and independent workspaces. | See the P5-P8 progress notes below for what is implemented and what remains. |
 | Laya role | Laya can be selected behind `LAYA_CONTEXT_SELECTION` for memory-context decisions; greedy selection remains the default. The coordinator also asks Laya to pick the next action among rule-eligible candidates, with rules as the fallback. | The learned model has not been evaluated on labeled ResearchOS tasks. It is not a correctness judge; the coordinator keeps eligibility, execution, budgets and stop conditions deterministic and records every fallback reason. |
 | Coordinator | `researchos.coordinator.CoordinatorManager` runs bounded background sessions: project snapshot → rule candidates → selector (`RESEARCHOS_COORDINATOR_SELECTOR=laya` default, or `rules`) → one allowlisted skill via `ToolHarness`. Actions: `research_run`, `dataset_analyze`, `create_chart`, `document_compose`, `artifact_build` (refresh), plus human checkpoints for objective and claim review. Routes in `api/routes/coordinator.py`; Coordinator tab in the UI. Covered by `tests/test_coordinator.py`. | Sessions run in a daemon thread and do not resume after restart (they read back as `interrupted`). Laya choice quality is unmeasured; real Laya adds about 17s per step on CPU. |
 
 ### Planning/documentation conflicts to resolve
 
-1. `IMMEDIATE_NEXT_STEPS.md` does not exist in this checkout. Its Laya wiring and
-   System 2 integration work is already implemented in both engines; the
-   remaining evaluation/runbook work is tracked in P2 and P3 here.
-2. `docs/adr/001-orchestration-runtime.md` does not exist in this checkout. P0
-   creates it as ACCEPTED, recording LangGraph as the default with the
-   sequential fallback.
-3. The root README no longer links to the deleted restore runbook and team
-   notes (resolved in P0). A real rollback runbook is still required by P3.
-4. The root README’s Phase 1 and restore statements are dated claims. Confirm
+Resolved since this assessment was written:
+
+1. `docs/adr/001-orchestration-runtime.md` now exists and is ACCEPTED (LangGraph
+   default, sequential fallback).
+2. `docs/runbooks/rollback.md` now exists and documents the state inventory,
+   backup/rehearse/restore steps, and retention.
+3. The root README no longer links to deleted restore runbooks or team notes.
+
+Still open:
+
+4. The root README's Phase 1 and restore statements are dated claims. Confirm
    them against current code and staging evidence before representing them as
    current operational status.
+5. `IMMEDIATE_NEXT_STEPS.md` was never in this checkout. Its Laya wiring and
+   System 2 integration work is implemented in both engines; remaining
+   evaluation/runbook work is tracked in P2 and P3 here.
 
 ## 3. Target system design
 
@@ -273,14 +280,14 @@ design.
 3. Create `docs/adr/001-orchestration-runtime.md` as ACCEPTED: LangGraph is the
    default, the sequential engine is the fallback, and `MemorySaver` is
    process-local inspection, not durable resume. **Done**
-   ([ADR-001](adr/001-orchestration-runtime.md)).
+   ([ADR-001](../adr/001-orchestration-runtime.md)).
 4. Remove README links to deleted docs/team notes. **Done**; a real rollback
    runbook is still needed before the P3 restore claim.
 5. Correct stale references in this document (`adr/read.md` is `read.md`;
    `IMMEDIATE_NEXT_STEPS.md` and ADR-001 did not exist). **Done** for this
    document.
 
-Note: three script tests (`demo_corpus`, `compact_graph`, `bench_graph`) fail
+Note: two script tests (`compact_graph`, `bench_graph`) fail
 unless `PYTHONPATH=src` is set or the package is installed with `pip install -e .`,
 because they run scripts in subprocesses. The suite passed with `PYTHONPATH=src`
 before the P1 changes. On 29 Nov 2026, after the P2 changes, the full suite
@@ -349,7 +356,7 @@ seeing the result.
 
 **Progress:** dataset (`selector-benchmark` v1.0.0, 36 cases), runner, CLI
 and metrics are implemented, and results plus the rollout decision are recorded
-in [`SELECTOR_BENCHMARK.md`](SELECTOR_BENCHMARK.md). Decision: greedy remains
+in [`SELECTOR_BENCHMARK.md`](../benchmarks/SELECTOR_BENCHMARK.md). Decision: greedy remains
 the default. Real Laya passes the superseded invariant but loses recall
 (92.1% vs 97.2%) at ~17 s p50 on CPU. The adapter fix for the real
 `laya.Router` response shape is restored and tested with stub routers. Reports
@@ -616,7 +623,7 @@ These invariants apply to every phase:
 ## 8. Source of truth and maintenance
 
 Use this plan for sequencing and verified system boundaries. Use
-[`read.md`](read.md) for product direction, and accepted ADRs for binding
+[`read.md`](../product/read.md) for product direction, and accepted ADRs for binding
 architecture decisions. Use [`MVP_SYSTEM_DESIGN.md`](MVP_SYSTEM_DESIGN.md) for
 the end-to-end workspace scope and system invariants. Update this document when a code-level
 acceptance gate passes; do not mark a phase complete based only on planned work
@@ -624,13 +631,13 @@ or a feature flag existing.
 
 Relevant implementation and verification sources:
 
-- [`src/researchos/orchestration/workflow.py`](../src/researchos/orchestration/workflow.py)
-- [`src/researchos/orchestration/state.py`](../src/researchos/orchestration/state.py)
-- [`src/researchos/memory/context.py`](../src/researchos/memory/context.py)
-- [`src/ctxflow/laya_provider.py`](../src/ctxflow/laya_provider.py)
-- [`src/ctxflow/laya_selector.py`](../src/ctxflow/laya_selector.py)
-- [`src/researchos/api/server.py`](../src/researchos/api/server.py)
-- [`tests/test_langgraph_workflow.py`](../tests/test_langgraph_workflow.py)
-- [`tests/test_context_provider_wiring.py`](../tests/test_context_provider_wiring.py)
-- [`tests/test_laya_context.py`](../tests/test_laya_context.py)
-- [`docs/adr/001-orchestration-runtime.md`](adr/001-orchestration-runtime.md)
+- [`src/researchos/orchestration/workflow.py`](../../src/researchos/orchestration/workflow.py)
+- [`src/researchos/orchestration/state.py`](../../src/researchos/orchestration/state.py)
+- [`src/researchos/memory/context.py`](../../src/researchos/memory/context.py)
+- [`src/ctxflow/laya_provider.py`](../../src/ctxflow/laya_provider.py)
+- [`src/ctxflow/laya_selector.py`](../../src/ctxflow/laya_selector.py)
+- [`src/researchos/api/server.py`](../../src/researchos/api/server.py)
+- [`tests/test_langgraph_workflow.py`](../../tests/test_langgraph_workflow.py)
+- [`tests/test_context_provider_wiring.py`](../../tests/test_context_provider_wiring.py)
+- [`tests/test_laya_context.py`](../../tests/test_laya_context.py)
+- [`docs/adr/001-orchestration-runtime.md`](../adr/001-orchestration-runtime.md)

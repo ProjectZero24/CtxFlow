@@ -3,7 +3,7 @@
 **Document type:** Product intent and capability requirements  
 **Status:** Target vision; not a claim that every capability is implemented  
 **Baseline checked:** 27 November 2026  
-**Related implementation plan:** [Executionplan.md](./Executionplan.md)  
+**Related implementation plan:** [Executionplan.md](../architecture/Executionplan.md)  
 **Product vision source:** [read.md](./read.md)
 
 ## 1. The intent

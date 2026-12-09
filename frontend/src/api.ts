@@ -287,14 +287,6 @@ export const api = {
       post<ResearcherNote>("/api/notes", data),
   },
 
-  demo: {
-    seed: (project_id: string) =>
-      post<{ papers_ingested: number; claims_ingested: number; message: string }>(
-        "/api/demo/seed",
-        { project_id }
-      ),
-  },
-
   trace: (node_id: string, project_id: string) =>
     post<TraceResponse>(`/api/trace?project_id=${encodeURIComponent(project_id)}`, { node_id }),
 

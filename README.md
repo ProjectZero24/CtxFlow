@@ -22,8 +22,6 @@ The following memory deliverables are implemented and locally verified:
 - offline compaction in [`scripts/compact_graph.py`](scripts/compact_graph.py);
 - the 10,000-node benchmark in
   [`scripts/bench_graph.py`](scripts/bench_graph.py);
-- a deterministic demo corpus and footprint report in
-  [`scripts/demo_corpus.py`](scripts/demo_corpus.py);
 - additive scope/run-event migration, backup/restore tooling, and a
   non-destructive archive rehearsal in
   [`scripts/rehearse_restore.py`](scripts/rehearse_restore.py).
@@ -271,7 +269,7 @@ skills, a FastAPI backend, a bundled Research Trace UI, and an evaluation
 harness with two flat-RAG baselines.
 
 The end-to-end workspace design is in
-[`docs/MVP_SYSTEM_DESIGN.md`](docs/MVP_SYSTEM_DESIGN.md); [`docs/Executionplan.md`](docs/Executionplan.md)
+[`docs/architecture/MVP_SYSTEM_DESIGN.md`](docs/architecture/MVP_SYSTEM_DESIGN.md); [`docs/architecture/Executionplan.md`](docs/architecture/Executionplan.md)
 tracks its implementation phases and verified status.
 
 ### Install and run
@@ -398,9 +396,9 @@ question or future work are marked even when they were not extracted as claims.
 
 The text each claim came from (abstract, excerpts or parsed full text) is
 stored beside the graph in `<data dir>/projects/<id>/source_texts/`, not in the
-graph. Sources ingested before this feature still work: demo papers recover
-their abstract, uploads are re-parsed from the stored original, and other
-sources show their claims without text.
+graph. Sources ingested before this feature still work: papers with abstract
+metadata recover their abstract, uploads are re-parsed from the stored
+original, and other sources show their claims without text.
 
 **Gaps** ranks what the evidence does not settle yet, using deterministic
 signals only (no model calls):
@@ -446,11 +444,7 @@ A missing `uvx`, a protocol error, or a rate limit is not fatal: the skill
 retries the same query against the plain arXiv HTTP API, records
 `transport: "http"` and `last_mcp_error`, and the run is marked degraded rather
 than failed. `LiteratureSearchSkill.transport_stats` exposes
-`mcp_calls` / `http_fallbacks` / `last_mcp_error` for the demo.
-
-The checked-in demo corpus (`src/researchos/demo/corpus.json`) is **22 real
-arXiv papers** with curated `supersedes` / `contradicts` relations between real
-claims; `POST /api/demo/seed` is idempotent per arXiv ID.
+`mcp_calls` / `http_fallbacks` / `last_mcp_error` for diagnostics.
 
 ### Coordinator
 
@@ -538,7 +532,7 @@ minutes and research runs actually used next to their limits, plus
 
 Model calls are **off by default**. Without `RESEARCHOS_MODEL_ENABLED=1`,
 `create_app()` builds no model client and agents keep their deterministic
-paths, so tests and the offline demo do not make network calls.
+paths, so tests and offline runs do not make network calls.
 
 Enable the gateway and pick a provider (install the model extra first:
 `pip install -e ".[researchos,llm]"`; add `gemini` for the native SDK):
@@ -660,8 +654,7 @@ Free provider tiers cap tokens per minute (Groq's free tier is 8k TPM).
 Reading a batch of fresh abstracts can spend that entire window before the
 answer is written, so set `RESEARCHOS_LLM_CLAIM_EXTRACTION=0` to keep abstract
 claim extraction on the deterministic sentence splitter and reserve the model
-call budget for synthesis and verification. The checked-in demo corpus already
-ships 180 claims, so this only affects newly fetched papers.
+call budget for synthesis and verification.
 
 ```python
 from researchos.gateway import create_model_gateway
@@ -704,7 +697,7 @@ outcome.to_dict()       # per-provider status, error type, cache/latency/transpo
 
 `provider="both"` queries arXiv, Semantic Scholar, and the keyless OpenAlex API;
 pass `"arxiv"`, `"semantic_scholar"`, or `"openalex"` to narrow it. Each
-per-provider entry reports `transport` (`mcp` or `http` for arXiv), so a demo
+per-provider entry reports `transport` (`mcp` or `http` for arXiv), so a run
 can show that the MCP server actually served the query.
 
 `RetrieverAgent` exposes the same payload as

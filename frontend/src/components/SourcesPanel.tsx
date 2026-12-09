@@ -107,7 +107,7 @@ export function SourcesPanel({ onShowClaims, onRead }: { onShowClaims: (sourceId
             <div className="data-card-title">Sources ({sources.length})</div>
             <a className="btn btn-sm" href={api.sources.bibtexUrl(projectId)} download="refs.bib">BibTeX</a>
           </div>
-          {!sources.length && <p className="data-muted">No sources yet. Upload a document, add a DOI, or load the demo corpus.</p>}
+          {!sources.length && <p className="data-muted">No sources yet. Upload a document, ingest a paper, or add a DOI.</p>}
           <div className="data-table-wrap">
             <table className="data-table">
               <thead>

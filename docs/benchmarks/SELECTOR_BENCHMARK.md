@@ -22,7 +22,7 @@ separately, as the tables below do.
 ## Dataset
 
 The suite is versioned in
-[`src/researchos/eval/selector_dataset.py`](../src/researchos/eval/selector_dataset.py)
+[`src/researchos/eval/selector_dataset.py`](../../src/researchos/eval/selector_dataset.py)
 as `selector-benchmark` v1.0.0.
 
 - **36 cases** = 6 realistic domains × 6 scenario shapes.
@@ -187,10 +187,10 @@ The first real-Laya run exposed a response-shape bug in the integration:
 read `result["task_match"]["answer"]`. With the real checkpoint every
 question therefore defaulted to "no" and the selector silently returned an
 empty context. `_answer_value` / `_answer_confidence` in
-[`src/ctxflow/laya_selector.py`](../src/ctxflow/laya_selector.py) now read
+[`src/ctxflow/laya_selector.py`](../../src/ctxflow/laya_selector.py) now read
 both the real nested shape and the flat heuristic/mock shape (`choice`,
 `score` or `answer`; `confidence` or the top of `probabilities`). The same
-helpers are used by [`src/ctxflow/laya_tiering.py`](../src/ctxflow/laya_tiering.py),
+helpers are used by [`src/ctxflow/laya_tiering.py`](../../src/ctxflow/laya_tiering.py),
 whose tier proposals were also silently falling back to rules. Both paths are
 covered by stub routers with the real response shape in
 `tests/test_selector_benchmark.py` and `tests/test_laya_tiering.py`, so the
@@ -214,8 +214,8 @@ fix is checked without installing `laya`.
 
 ## Files
 
-- [`src/researchos/eval/selector_dataset.py`](../src/researchos/eval/selector_dataset.py) — versioned suite.
-- [`src/researchos/eval/selector_metrics.py`](../src/researchos/eval/selector_metrics.py) — metrics.
-- [`src/researchos/eval/selector_benchmark.py`](../src/researchos/eval/selector_benchmark.py) — runner.
-- [`src/researchos/eval/selector.py`](../src/researchos/eval/selector.py) — CLI.
-- [`tests/test_selector_benchmark.py`](../tests/test_selector_benchmark.py) — tests.
+- [`src/researchos/eval/selector_dataset.py`](../../src/researchos/eval/selector_dataset.py) — versioned suite.
+- [`src/researchos/eval/selector_metrics.py`](../../src/researchos/eval/selector_metrics.py) — metrics.
+- [`src/researchos/eval/selector_benchmark.py`](../../src/researchos/eval/selector_benchmark.py) — runner.
+- [`src/researchos/eval/selector.py`](../../src/researchos/eval/selector.py) — CLI.
+- [`tests/test_selector_benchmark.py`](../../tests/test_selector_benchmark.py) — tests.

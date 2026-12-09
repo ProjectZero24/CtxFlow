@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { BookOpen, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useAppState, useDispatch } from "../store/AppContext";
 import { api } from "../api";
 
@@ -36,35 +36,13 @@ export type MaterialKind = "paper" | "document" | "note";
 export function AddMaterial({ focus, onDone }: { focus?: MaterialKind; onDone?: () => void }) {
   const state = useAppState();
   const dispatch = useDispatch();
-  const [loading, setLoading] = useState(false);
   const refreshHealth = () => {
     api.health().then((h) => dispatch({ type: "SET_HEALTH", payload: h })).catch(() => {});
     onDone?.();
   };
 
-  const seedDemo = async () => {
-    setLoading(true);
-    try {
-      const r = await api.demo.seed(state.currentProjectId);
-      toast(`Demo: ${r.papers_ingested} papers, ${r.claims_ingested} claims loaded`, "good");
-      refreshHealth();
-    } catch (e: unknown) {
-      toast(e instanceof Error ? e.message : "Failed", "bad");
-    } finally { setLoading(false); }
-  };
-
   return (
     <div className="library-panel">
-      <div className="quick-actions">
-        <button className="action-card" onClick={seedDemo} disabled={loading}>
-          <BookOpen aria-hidden />
-          <div>
-            <div className="action-title">{loading ? "Loading…" : "Load demo corpus"}</div>
-            <div className="action-sub">Sample papers and claims for trying the workflow</div>
-          </div>
-        </button>
-      </div>
-
       <div className="library-section-head"><span className="section-label">Paper</span></div>
       <PaperForm projectId={state.currentProjectId} defaultOpen={focus === "paper"} onSuccess={refreshHealth} />
 

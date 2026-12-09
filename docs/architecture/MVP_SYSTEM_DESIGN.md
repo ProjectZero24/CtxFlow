@@ -1,10 +1,10 @@
 # ResearchOS MVP System Design
 
 - **Status:** MVP design aligned to the current repository and its staged plan.
-- **Product vision:** [`read.md`](read.md)
+- **Product vision:** [`read.md`](../product/read.md)
 - **Implementation sequencing and verified status:** [`Executionplan.md`](Executionplan.md)
 - **Related long-form blueprint:** [`Systemdesign.md`](Systemdesign.md)
-- **Repository and operator guide:** [`../README.md`](../README.md)
+- **Repository and operator guide:** [`../../README.md`](../../README.md)
 
 This document defines the first complete ResearchOS workspace: a persistent,
 project-scoped environment for finding and reading research, retaining
@@ -684,14 +684,14 @@ ResearchOS is a complete MVP workspace only when all of the following hold:
 
 ## 14. Source and change control
 
-- `docs/read.md` is the product vision.
-- `docs/Executionplan.md` is authoritative for implementation sequencing and
+- `docs/product/read.md` is the product vision.
+- `docs/architecture/Executionplan.md` is authoritative for implementation sequencing and
   verified status.
 - This file defines the end-to-end MVP workspace boundaries and invariants.
 - Accepted ADRs bind decisions that affect architecture or migrations.
 - `README.md` documents installation, operation, and currently exposed
   features; update its status claims when phase gates change.
-- `docs/Systemdesign.md` remains the broader long-form architecture reference.
+- `docs/architecture/Systemdesign.md` remains the broader long-form architecture reference.
   Where it conflicts with current implementation details or delivery order,
   prefer `Executionplan.md` and accepted ADRs.
 

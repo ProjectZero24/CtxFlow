@@ -208,34 +208,6 @@ class GraphPageResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Demo corpus
-# ---------------------------------------------------------------------------
-
-class DemoSeedRequest(BaseModel):
-    """Request to load the checked-in demo corpus."""
-
-    project_id: str = Field("default", description="Project workspace ID.")
-
-
-class DemoSeedResponse(BaseModel):
-    """Result of loading the demo corpus (idempotent per arXiv ID)."""
-
-    success: bool = True
-    papers_ingested: int = 0
-    claims_ingested: int = 0
-    papers_skipped: int = 0
-    nodes: int = 0
-    edges: int = 0
-    project_id: str = "default"
-    relations_applied: int = 0
-    relations_already_present: int = 0
-    relations_skipped: int = 0
-    superseded_claims: int = 0
-    contested_claims: int = 0
-    message: str = ""
-
-
-# ---------------------------------------------------------------------------
 # Research Trace
 # ---------------------------------------------------------------------------
 

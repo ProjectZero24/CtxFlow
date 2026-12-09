@@ -893,17 +893,6 @@ $("#note-form").addEventListener("submit", async (e) => {
   setBusy(btn, false);
 });
 
-$("#demo-btn").addEventListener("click", async () => {
-  const btn = $("#demo-btn");
-  setBusy(btn, true);
-  try {
-    const res = await jsonPost("/api/demo/seed", { project_id: currentProject() });
-    toast(`Demo corpus: ${res.papers_ingested} papers, ${res.claims_ingested} claims`, "good");
-    await loadGraph();
-  } catch (err) { toast(err.message, "bad"); }
-  setBusy(btn, false);
-});
-
 $("#refresh-btn").addEventListener("click", async () => {
   await Promise.all([loadGraph(), loadNotes(), loadHealth()]);
   toast("Refreshed");

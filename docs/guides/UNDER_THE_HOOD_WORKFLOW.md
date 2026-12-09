@@ -78,8 +78,8 @@ The React app opens a Server-Sent Events (SSE) connection to
 `GET /api/stream`. SSE is a way for the server to send progress updates to the
 browser while a request is still running. The app listens for stage updates,
 task progress, streamed answer text, and a final `done` event. The main UI
-client is in [`useWorkflow.ts`](../frontend/src/hooks/useWorkflow.ts); the
-server endpoint and run setup are in [`server.py`](../src/researchos/api/server.py).
+client is in [`useWorkflow.ts`](../../frontend/src/hooks/useWorkflow.ts); the
+server endpoint and run setup are in [`server.py`](../../src/researchos/api/server.py).
 
 ### Step 1: Identify the project and conversation
 
@@ -237,8 +237,8 @@ reported as a fully successful persisted run.
 ## 4. The eight workflow stages
 
 The main workflow stages are implemented in
-[`workflow.py`](../src/researchos/orchestration/workflow.py) and share the
-typed state defined in [`state.py`](../src/researchos/orchestration/state.py).
+[`workflow.py`](../../src/researchos/orchestration/workflow.py) and share the
+typed state defined in [`state.py`](../../src/researchos/orchestration/state.py).
 
 | Stage | Plain-language purpose | Typical result |
 |---|---|---|
@@ -265,7 +265,7 @@ interrupted workflow can resume after a process restart.
 ## 5. How papers become graph evidence
 
 Papers can enter through several paths, including academic search followed by
-the reader, paper ingestion, document upload, and the demo corpus. The exact
+the reader, paper ingestion, and document upload. The exact
 parser depends on the source type and ingestion route.
 
 A simplified paper-ingestion path looks like this:
@@ -288,11 +288,11 @@ Paper metadata + abstract or document text
 ```
 
 The paper reader lives in
-[`paper_reader.py`](../src/researchos/skills/paper_reader.py). The shared
+[`paper_reader.py`](../../src/researchos/skills/paper_reader.py). The shared
 claim-identity logic is in
-[`claim_identity.py`](../src/researchos/claim_identity.py), and the upload and
+[`claim_identity.py`](../../src/researchos/claim_identity.py), and the upload and
 paper-ingestion endpoints are in
-[`papers.py`](../src/researchos/api/routes/papers.py).
+[`papers.py`](../../src/researchos/api/routes/papers.py).
 
 Source text used to display a paper and locate claims is stored separately from
 the graph. This lets the graph represent relationships and concise claims
@@ -301,7 +301,7 @@ without treating it as a storage container for every full document.
 ## 6. What a CtxFlow graph is
 
 CtxFlow is the reusable graph-memory library in
-[`src/ctxflow/`](../src/ctxflow). Its main parts are:
+[`src/ctxflow/`](../../src/ctxflow). Its main parts are:
 
 - **Node:** one piece of information, such as a paper, claim, observation, or
   decision.
@@ -343,7 +343,7 @@ Python caller
 
 ### What is in Rust
 
-[`ctxflow-core`](../rust/ctxflow-core) is the Rust graph library. Its graph is
+[`ctxflow-core`](../../rust/ctxflow-core) is the Rust graph library. Its graph is
 designed around compact node and edge storage, four relationship layers
 (temporal, provenance, causal, and entity), time-validity fields, bounded
 traversals, and graph governance. The core also contains a separate
@@ -353,7 +353,7 @@ write-ahead log (WAL), and publish read-only snapshots.
 ### What Python can call
 
 The PyO3 wrapper crate is
-[`ctxflow-python`](../rust/ctxflow-python). It currently exposes a
+[`ctxflow-python`](../../rust/ctxflow-python). It currently exposes a
 `ctxflow_rust.Graph` with a deliberately smaller interface:
 
 - Add/remove nodes and edges, or load a batch of nodes and edges.
@@ -399,16 +399,16 @@ python -m pytest tests\test_rust_bindings.py -q
 
 The parity test skips when the optional extension is not installed. The
 benchmark utilities
-[`bench_graph_backends.py`](../scripts/bench_graph_backends.py) and
-[`bench_graph_parity.py`](../scripts/bench_graph_parity.py) compare the native
+[`bench_graph_backends.py`](../../scripts/bench_graph_backends.py) and
+[`bench_graph_parity.py`](../../scripts/bench_graph_parity.py) compare the native
 subset against the Python graph. The report
-[`RUST_BINDING_BENCHMARK.md`](./RUST_BINDING_BENCHMARK.md) describes the
+[`RUST_BINDING_BENCHMARK.md`](../benchmarks/RUST_BINDING_BENCHMARK.md) describes the
 workload and its measurement caveats.
 
 ### Important boundary: this is not the active ResearchOS backend
 
 The main workflow calls the Python `CtxFlow` facade, whose
-[`ContextGraph`](../src/ctxflow/graph.py) is backed by NetworkX. There is no
+[`ContextGraph`](../../src/ctxflow/graph.py) is backed by NetworkX. There is no
 automatic runtime switch from that graph to `ctxflow_rust.Graph`. The
 PyO3 wrapper also does not currently expose the Rust `MemoryEngine` actor or
 its WAL configuration. To use the binding today, a Python caller must install
@@ -428,7 +428,7 @@ Applications that use it send an `Event` to `EventIngestor`; this is not the
 same thing as automatically saving every chat turn.
 
 The event pipeline in
-[`ingestion.py`](../src/ctxflow/memory/ingestion.py) works like this:
+[`ingestion.py`](../../src/ctxflow/memory/ingestion.py) works like this:
 
 1. Build a stable event hash so a repeated event can be recognized.
 2. Extract atomic memories from the event, or preserve the raw event if
@@ -448,7 +448,7 @@ implementation for deterministic/local use and a PostgreSQL/pgvector
 implementation for durable storage. The store records project scope,
 versions, validity, embeddings, relations, and provenance. The ResearchOS
 adapter that retrieves this store for a run is in
-[`context.py`](../src/researchos/memory/context.py).
+[`context.py`](../../src/researchos/memory/context.py).
 
 ## 9. Where information is stored
 
@@ -466,9 +466,9 @@ records and project metadata continue to use the workspace data directory.
 The exact deployment configuration determines the backend.
 
 Project graph/run persistence is managed in
-[`persistence.py`](../src/researchos/persistence.py). Application startup,
+[`persistence.py`](../../src/researchos/persistence.py). Application startup,
 component wiring, and storage selection are handled in
-[`server.py`](../src/researchos/api/server.py).
+[`server.py`](../../src/researchos/api/server.py).
 
 ## 10. How the browser sees progress
 
@@ -487,8 +487,8 @@ The UI can therefore show not only an answer, but also:
 
 Closing the browser connection signals cancellation to the active workflow.
 This live progress path is implemented by
-[`useWorkflow.ts`](../frontend/src/hooks/useWorkflow.ts) and the `/api/stream`
-endpoint in [`server.py`](../src/researchos/api/server.py).
+[`useWorkflow.ts`](../../frontend/src/hooks/useWorkflow.ts) and the `/api/stream`
+endpoint in [`server.py`](../../src/researchos/api/server.py).
 
 There is also a `POST /api/chat` route for a compatibility/agent-router path.
 It is not the same request path used by the React workflow hook.
@@ -517,25 +517,25 @@ history can explain what happened.
 
 | If you want to understand… | Start here |
 |---|---|
-| App startup and dependency wiring | [`server.py`](../src/researchos/api/server.py) |
-| Main eight-stage workflow | [`workflow.py`](../src/researchos/orchestration/workflow.py) |
-| Data carried from one stage to the next | [`state.py`](../src/researchos/orchestration/state.py) |
-| Project graph, run, and conversation persistence | [`persistence.py`](../src/researchos/persistence.py) |
-| Paper/document ingestion endpoints | [`papers.py`](../src/researchos/api/routes/papers.py) |
-| Parsing and claim extraction | [`paper_reader.py`](../src/researchos/skills/paper_reader.py) |
-| Claim identity and repeat handling | [`claim_identity.py`](../src/researchos/claim_identity.py) |
-| CtxFlow public interface | [`__init__.py`](../src/ctxflow/__init__.py) |
-| Graph data structure | [`graph.py`](../src/ctxflow/graph.py) |
-| Direct graph query scoring | [`query.py`](../src/ctxflow/query.py) |
-| Rust graph core | [`ctxflow-core`](../rust/ctxflow-core) |
-| PyO3 wrapper crate and Python package | [`ctxflow-python`](../rust/ctxflow-python) |
-| Rust/Python parity test | [`test_rust_bindings.py`](../tests/test_rust_bindings.py) |
-| Rust backend benchmark | [`RUST_BINDING_BENCHMARK.md`](./RUST_BINDING_BENCHMARK.md) |
-| Durable memory event ingestion | [`ingestion.py`](../src/ctxflow/memory/ingestion.py) |
-| Durable memory storage contract | [`store.py`](../src/ctxflow/memory/store.py) |
-| ResearchOS memory-to-context adapter | [`context.py`](../src/researchos/memory/context.py) |
-| Browser workflow and event handling | [`useWorkflow.ts`](../frontend/src/hooks/useWorkflow.ts) |
-| Current implementation plan and known boundaries | [`Executionplan.md`](./Executionplan.md) |
+| App startup and dependency wiring | [`server.py`](../../src/researchos/api/server.py) |
+| Main eight-stage workflow | [`workflow.py`](../../src/researchos/orchestration/workflow.py) |
+| Data carried from one stage to the next | [`state.py`](../../src/researchos/orchestration/state.py) |
+| Project graph, run, and conversation persistence | [`persistence.py`](../../src/researchos/persistence.py) |
+| Paper/document ingestion endpoints | [`papers.py`](../../src/researchos/api/routes/papers.py) |
+| Parsing and claim extraction | [`paper_reader.py`](../../src/researchos/skills/paper_reader.py) |
+| Claim identity and repeat handling | [`claim_identity.py`](../../src/researchos/claim_identity.py) |
+| CtxFlow public interface | [`__init__.py`](../../src/ctxflow/__init__.py) |
+| Graph data structure | [`graph.py`](../../src/ctxflow/graph.py) |
+| Direct graph query scoring | [`query.py`](../../src/ctxflow/query.py) |
+| Rust graph core | [`ctxflow-core`](../../rust/ctxflow-core) |
+| PyO3 wrapper crate and Python package | [`ctxflow-python`](../../rust/ctxflow-python) |
+| Rust/Python parity test | [`test_rust_bindings.py`](../../tests/test_rust_bindings.py) |
+| Rust backend benchmark | [`RUST_BINDING_BENCHMARK.md`](../benchmarks/RUST_BINDING_BENCHMARK.md) |
+| Durable memory event ingestion | [`ingestion.py`](../../src/ctxflow/memory/ingestion.py) |
+| Durable memory storage contract | [`store.py`](../../src/ctxflow/memory/store.py) |
+| ResearchOS memory-to-context adapter | [`context.py`](../../src/researchos/memory/context.py) |
+| Browser workflow and event handling | [`useWorkflow.ts`](../../frontend/src/hooks/useWorkflow.ts) |
+| Current implementation plan and known boundaries | [`Executionplan.md`](../architecture/Executionplan.md) |
 
 ## 13. Small glossary
 
