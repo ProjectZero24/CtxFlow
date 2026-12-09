@@ -15,19 +15,41 @@ Provides-Extra: binary
 Requires-Dist: msgpack>=1.0; extra == "binary"
 Provides-Extra: llm
 Requires-Dist: openai>=1.0; extra == "llm"
+Provides-Extra: local-embeddings
+Requires-Dist: sentence-transformers>=3.0; extra == "local-embeddings"
+Provides-Extra: researchos
+Requires-Dist: fastapi>=0.110; extra == "researchos"
+Requires-Dist: uvicorn[standard]>=0.29; extra == "researchos"
+Requires-Dist: httpx>=0.27; extra == "researchos"
+Requires-Dist: pymupdf>=1.24; extra == "researchos"
+Requires-Dist: sse-starlette>=2.0; extra == "researchos"
+Provides-Extra: orchestration
+Requires-Dist: langgraph>=1.0; extra == "orchestration"
+Provides-Extra: mcp
+Requires-Dist: mcp>=1.0; extra == "mcp"
+Provides-Extra: web
+Requires-Dist: ddgs>=9.0; extra == "web"
+Provides-Extra: documents
+Requires-Dist: python-docx>=1.1; extra == "documents"
+Provides-Extra: laya
+Requires-Dist: laya>=0.5; python_version >= "3.10" and extra == "laya"
 Provides-Extra: dev
 Requires-Dist: pytest>=7.0; extra == "dev"
 Requires-Dist: pytest-cov>=4.0; extra == "dev"
 Requires-Dist: pytest-asyncio>=0.23; extra == "dev"
 Provides-Extra: all
+Requires-Dist: ctxflow[binary,dev,documents,laya,llm,local-embeddings,mcp,nlp,orchestration,researchos,web]; extra == "all"
 Requires-Dist: spacy>=3.0; extra == "all"
 Requires-Dist: msgpack>=1.0; extra == "all"
-Requires-Dist: openai>=1.0; extra == "all"
 Requires-Dist: fastapi>=0.110; extra == "all"
 Requires-Dist: uvicorn[standard]>=0.29; extra == "all"
 Requires-Dist: httpx>=0.27; extra == "all"
 Requires-Dist: pymupdf>=1.24; extra == "all"
 Requires-Dist: sse-starlette>=2.0; extra == "all"
+Requires-Dist: langgraph>=1.0; extra == "all"
+Requires-Dist: mcp>=1.0; extra == "all"
+Requires-Dist: ddgs>=9.0; extra == "all"
+Requires-Dist: python-docx>=1.1; extra == "all"
 Requires-Dist: pytest>=7.0; extra == "all"
 Requires-Dist: pytest-cov>=4.0; extra == "all"
 Requires-Dist: pytest-asyncio>=0.23; extra == "all"
@@ -45,6 +67,86 @@ A schema-agnostic, incrementally-built graph memory framework for LLM agents.
 4. **Graph Governance**: Degree cap enforcement during ingestion to prevent hubs from dominating retrieval, plus optional query-time degree normalization.
 5. **Decoupled Pruning**: Separate maintenance pass supporting `drop` and `summarize` (cluster compaction) strategies based on staleness signals.
 6. **Persistence**: Export and import graphs via JSON or MessagePack binary formats.
+
+## Layer 1 delivery status
+
+The following memory deliverables are implemented and locally verified:
+
+- project-scoped memory records and fail-closed in-memory/PostgreSQL retrieval;
+- atomic supersession and degree-cap regression coverage;
+- optional token-budgeted context adapter and maintenance retention command;
+- offline compaction in [`scripts/compact_graph.py`](scripts/compact_graph.py);
+- the 10,000-node benchmark in
+  [`scripts/bench_graph.py`](scripts/bench_graph.py);
+- a deterministic demo corpus and footprint report in
+  [`scripts/demo_corpus.py`](scripts/demo_corpus.py);
+- additive scope/run-event migration, backup/restore tooling, and a
+  non-destructive archive rehearsal in
+  [`scripts/rehearse_restore.py`](scripts/rehearse_restore.py).
+
+Verification run on 25 October 2026:
+
+```text
+python -m pytest -q
+172 passed, 5 skipped
+
+python -m pytest -q tests/test_graph.py tests/test_governance.py \
+  tests/test_serialization.py tests/test_memory_vertical_slice.py \
+  tests/test_postgres_runtime.py
+53 passed, 1 skipped
+
+python -m researchos.eval
+# ctxflow_graph: 100% answer accuracy, 100% supersession defence,
+# 100% provenance accuracy
+```
+
+The optional `ContextProvider` is now wired into `create_app(memory_store=...)`
+behind `RESEARCHOS_MEMORY_ENABLED`; the default app remains memory-disabled.
+When enabled, every research run's `memory` stage retrieves durable project
+memory (25% of the run token budget) and passes it to structured synthesis as
+non-citable background. Set `LAYA_CONTEXT_SELECTION=true` to replace greedy
+packing with the Laya System-1 selector (`ctxflow.laya_provider`); without the
+`laya` package installed it uses a deterministic `HeuristicLayaRouter`. Run
+results expose `memory_context`, `memory_context_ids`, and `memory_selector`,
+and the previous turn's IDs feed Laya's continuity signal.
+The built-in memory stores now expose optional append-only
+`append_run_event()` and `verify_run_event_chain()` capabilities. These methods
+are deliberately not required by the shared `MemoryStore` protocol.
+
+The only remaining operational gate is executing and recording a live restore
+against a separate staging database. No staging configuration is present in
+this checkout, so the source database has not been used as a restore target.
+
+The existing rehearsal command validates a custom backup archive with
+`pg_restore --list` without modifying the source database. Backup and restore
+are driven by [`scripts/backup_restore.py`](scripts/backup_restore.py); always
+restore into a separate staging database, never the source.
+
+---
+
+## Docker
+
+```bash
+# .env must define DB_PASSWORD (see .env.example for the other variables)
+docker compose up --build                # PostgreSQL+pgvector and the API/UI on :8000
+docker compose --profile ollama up       # adds a local Ollama model server
+docker compose --profile dev up          # adds the Vite dev server on :5173
+```
+
+- Migrations in `migrations/` are applied once, when the `pgdata` volume is first created.
+- Project graphs are stored in PostgreSQL (`project_graph_*` tables, migration `006`) when
+  `RESEARCHOS_GRAPH_BACKEND=postgres`, which compose sets by default; outside compose the
+  default is the JSON files under `RESEARCHOS_DATA_DIR`. Existing JSON graphs are imported
+  into PostgreSQL on first load. Existing `pgdata` volumes need `migrations/006_project_graph.sql`
+  applied by hand, because init scripts only run on an empty volume.
+- Run records and project metadata still live in `RESEARCHOS_DATA_DIR`.
+- `INSTALL_LAYA=false` (build arg) skips the Laya extra (torch) for a much smaller image.
+- Set `RESEARCHOS_MODEL_PROVIDER=ollama` and `RESEARCHOS_MODEL_BASE_URL=http://ollama:11434/v1` to use the Ollama service.
+- The Laya extra requires Python 3.10+: `pip install "ctxflow[laya]"`.
+- The graph view loads through the paged `GET /api/graph/page?project_id=&cursor=&limit=` endpoint.
+- Durable memory is browsable by storage tier (hot/warm/cold) through `GET /api/memory/page`
+  and the UI's Memory tab. `advise=true` adds Laya tier proposals when `LAYA_TIERING=true`;
+  proposals are advisory and never override the deterministic tier rules.
 
 ---
 
@@ -154,9 +256,59 @@ tokenizers, and the PostgreSQL driver are intentionally adapter boundaries;
 `HashEmbedder` and `SimpleTokenizer` provide deterministic development
 fallbacks without requiring a model server or database in CI.
 
+Each ingested memory is classified, embedded, token-counted, importance-scored,
+and checked for duplicate links before persistence. An `LLMEdgeProposer` can be passed to `EventIngestor` when semantic graph edges
+are desired. Core memories and deterministic edges are persisted atomically;
+LLM-proposed edges are added in a separate post-commit enrichment step so
+provider failures cannot roll back committed ingestion.
+
+Deduplication retrieves at most five same-type ANN candidates, then applies a
+cosine similarity threshold of `>= 0.95`. A qualifying candidate is
+treated as the canonical memory: the new memory is retained, a `duplicate_of`
+edge is added, and the canonical memory's access count and importance are
+updated. PostgreSQL uses the `memories_embedding_hnsw_idx` pgvector HNSW index
+for current-memory retrieval. Historical `as_of` searches use version rows and
+are not HNSW-indexed.
+
 For the PostgreSQL-backed event path, place `DB_HOST`, `DB_PORT`, `DB_NAME`,
-`DB_USER`, and `DB_PASSWORD` in the project-root `.env` file. The runtime reads
-these values separately and owns the pool lifecycle:
+`DB_USER`, `DB_PASSWORD`, and optionally `GROQ_API_KEY` in the project-root
+`.env` file. Groq uses the `openai/gpt-oss-20b` model for structured memory
+extraction and graph edge proposals. No embedding API key is required.
+Provider behavior can be configured through `create_groq_extractor`,
+`create_groq_edge_proposer`, and `PostgresMemoryRuntime.create`, including the
+LLM request timeout, extraction retries, ingestion provider timeout, and
+ingestion provider retries.
+
+CtxFlow uses one embedding implementation: the local
+`BAAI/bge-small-en-v1.5` Sentence Transformers model. It produces normalized
+384-dimensional vectors for both stored memories and retrieval queries. This
+replaces the earlier 128-dimensional embedding configuration; existing
+databases must run the migration and re-embedding process below. It
+does not make embedding API calls during inference after the model is cached.
+The first initialization may download the model into the Sentence Transformers
+cache; verify it locally with:
+
+```powershell
+python -c "from sentence_transformers import SentenceTransformer; m=SentenceTransformer('BAAI/bge-small-en-v1.5'); print(m.get_sentence_embedding_dimension())"
+```
+
+The PostgreSQL schema must use `vector(384)` for both `memories.embedding` and
+`memory_versions.embedding`. Before applying
+`migrations/004_bge_small_384_dimension.sql`, take a database backup. The
+migration preserves old vectors in a backup table, changes the vector columns
+without truncating or padding, and rebuilds the HNSW index. Run
+`scripts/reembed_bge.py` immediately afterward to regenerate vectors from the
+stored memory/version text. The script updates only embedding columns and
+`embedding_model`; memories, IDs, versions, provenance, graph edges, and
+ingestion events are preserved.
+
+Runtime creation prefers the local BGE model. If the optional
+`sentence-transformers` dependency or the cached BGE model is unavailable,
+`PostgresMemoryRuntime.create()` automatically falls back to the deterministic
+384-dimensional `HashEmbedder` and logs a warning. The hash fallback is
+appropriate for development and availability, but it does not provide the
+same semantic quality as BGE. An explicitly supplied embedder is always used
+unchanged.
 
 ```python
 from ctxflow.memory import PostgresMemoryRuntime
@@ -174,10 +326,14 @@ agents (Retriever → Reader → Synthesizer → Critic), four schema-registered
 skills, a FastAPI backend, a bundled Research Trace UI, and an evaluation
 harness with two flat-RAG baselines.
 
+The end-to-end workspace design is in
+[`docs/MVP_SYSTEM_DESIGN.md`](docs/MVP_SYSTEM_DESIGN.md); [`docs/Executionplan.md`](docs/Executionplan.md)
+tracks its implementation phases and verified status.
+
 ### Install and run
 
 ```bash
-pip install -e ".[researchos]"
+pip install -e ".[researchos,orchestration,mcp]"
 researchos-api
 # or: python -m researchos.api.main
 ```
@@ -191,16 +347,324 @@ Open <http://127.0.0.1:8000>. The workspace exposes:
 | Agent chat (SSE also at `/api/stream`) | `POST /api/chat` |
 | Paper ingestion (metadata + abstract) | `POST /api/papers/ingest` |
 | PDF ingestion (Paper Reader skill) | `POST /api/papers/upload` |
+| Document upload (PDF/HTML/Markdown/text/DOCX), ingestors, DOI lookup | `POST /api/papers/upload`, `GET /api/papers/ingestors`, `POST /api/papers/resolve-doi` |
+| Claims and review (`?project_id=`) | `GET /api/claims` (`?priority=&sort=priority`), `GET /api/claims/{id}`, `POST /api/claims/{id}/review`, `GET /api/claims/review-queue`, `POST /api/claims/review-batch` |
+| Project objective, report policy, milestones, decisions, activity | `PATCH /api/projects/{id}`, `POST .../milestones`, `POST .../decisions`, `GET .../activity` |
+| Overview, lineage, sharing, cross-search | `GET .../overview`, `GET .../lineage`, `PUT .../sharing`, `POST .../cross-search` |
+| Project export / restore-only import | `GET /api/projects/{id}/export`, `POST /api/projects/import` |
 | Researcher notes | `POST/GET /api/notes` |
-| Graph data / stats | `GET /api/graph/data`, `GET /api/graph/stats` |
+| Graph data / stats / quality | `GET /api/graph/data`, `GET /api/graph/stats`, `GET /api/graph/quality` |
 | Research Trace | `POST /api/trace` |
+| Model token/latency usage | `GET /api/model/usage` |
 | Skill discovery | `GET /api/skills` |
 | OpenAPI docs | `GET /docs` |
 
-The UI is dependency-free (vanilla JS/SVG) and ships inside the wheel, so
-it needs no npm build. Clicking a citation or graph node opens the
-Research Trace panel: provenance chain, superseded claims, contradictions,
-and source papers.
+The UI is a React app built from `frontend/` into `src/researchos/web`, so the
+wheel ships the built files and needs no npm at runtime. Clicking a citation,
+claim or graph node shows it in the Inspector: provenance chain, superseded
+claims, contradictions, and source papers.
+
+### Claims: identity, review and report policy
+
+**One claim per proposition.** Every ingestion path (paper ingest, document
+upload, the research reader) creates claims through
+`researchos.claim_identity.ingest_claim`. A claim with the same normalized text
+(case, spacing, quotes, list markers and trailing punctuation ignored) resolves
+to the existing claim: the extraction is appended to its `extractions`
+provenance and a new source gets its own `extracted_from` edge, so support is
+counted by distinct sources. A near rewording with the same negations, numbers,
+modal and quantifier words is created as a separate claim marked
+`possible_duplicate` (with a `possible_duplicate_of` edge) for review; it is
+never merged automatically. Sources without a DOI or arXiv id are matched by
+canonical URL or by title plus year, so re-ingesting them is a no-op.
+
+Existing projects can be audited and cleaned up (stop the API before applying):
+
+```bash
+python scripts/claim_dedup.py --project default --summary   # dry run
+python scripts/claim_dedup.py --project default --apply     # merge exact duplicates
+```
+
+Merging keeps every source, edge and extraction; claims whose duplicates had
+conflicting review decisions return to `unreviewed` with a `review_conflict`
+flag. `researchos.eval.claim_resolution` holds a labelled set of same,
+reworded and materially different claim pairs; its false-merge rate must stay
+at zero (`tests/test_claim_pipeline.py` enforces it).
+
+**Prioritized review.** Unreviewed claims get a deterministic review priority
+(`high` / `medium` / `low`) with reasons: conflicts, merge disagreements, use
+in a report, missing provenance, duplicate candidates and relevance to the
+objective raise it; framing sentences ("In this paper we …") are `low`. The
+Evidence view sorts by priority, filters by tier, and reviews selected claims
+or every unreviewed claim of a source in one batch, each with its own history.
+
+**Report policy** (per project, `PATCH /api/projects/{id}` `report_policy`)
+decides which claims a report may use, and the Coordinator gates drafting on
+the claims the report would actually use, never on unrelated unreviewed ones:
+
+| Policy | Claims used | Drafting blocked when |
+|---|---|---|
+| `provisional` (default) | accepted and unreviewed; unreviewed are flagged under "Pending verification" | there is no relevant evidence |
+| `verified_only` | accepted only; relevant unreviewed claims are counted as left out | no relevant claim is accepted while some await review |
+| `review_complete` | accepted only | any relevant claim is still unreviewed |
+
+Rejected claims are never used. `GET /api/graph/quality` reports integrity
+issues (claims without a source, references to missing nodes, duplicates,
+unresolved duplicate candidates) and metrics such as provenance and location
+coverage, duplicate rate, multi-source claims, conflicts and the review
+backlog by priority; the Overview shows them.
+
+### Orchestration (LangGraph) and arXiv MCP
+
+The eight-stage research loop (`plan → retrieve → read → memory → pack →
+synthesize → verify → persist`) runs on a **LangGraph `StateGraph`** by default,
+with a plain sequential fallback:
+
+```bash
+export RESEARCHOS_ORCHESTRATOR=langgraph   # or "sequential"
+```
+
+The graph adds explicit node/edge topology, a `MemorySaver` checkpointer keyed
+by `run_id`, and a bounded `verify → pack` repair edge that removes citations
+the critic flags and re-packs once. Both engines return the same result
+dictionary and SSE events; the result and `done` event include
+`"engine": "langgraph" | "sequential"`.
+
+arXiv search goes through **`uvx arxiv-mcp-server`** over MCP when available:
+
+```bash
+uvx --version                                  # ships with uv
+export RESEARCHOS_MCP_ENABLED=1                # default
+export RESEARCHOS_MCP_TIMEOUT=60               # per tool call
+export RESEARCHOS_EXTERNAL_SEARCH=auto         # auto | force | off
+```
+
+A missing `uvx`, a protocol error, or a rate limit is not fatal: the skill
+retries the same query against the plain arXiv HTTP API, records
+`transport: "http"` and `last_mcp_error`, and the run is marked degraded rather
+than failed. `LiteratureSearchSkill.transport_stats` exposes
+`mcp_calls` / `http_fallbacks` / `last_mcp_error` for the demo.
+
+The checked-in demo corpus (`src/researchos/demo/corpus.json`) is **22 real
+arXiv papers** with curated `supersedes` / `contradicts` relations between real
+claims; `POST /api/demo/seed` is idempotent per arXiv ID.
+
+### Coordinator
+
+The Coordinator tab runs an optional, bounded loop that advances a project on
+its own: it snapshots project state, lists eligible actions with fixed rules,
+lets a selector pick one, runs it through the `ToolHarness`, and repeats.
+Actions are research runs on the objective, dataset analysis, a chart per
+analysed dataset, a drafted cited report, and rebuilding stale reports. A
+missing objective, or a report the project's report policy blocks until
+relevant claims are reviewed, pauses the session as `waiting_human`.
+
+Actions that are needed but cannot run are returned as `blocked` with a reason
+code (`review_policy`, `no_evidence`, `budget_max_research_runs`, `low_yield`)
+in the preview, on every step and on the session, so a recommended action is
+never shown as executable when it is not. The preview is what would happen if a
+session started now; it is separate from a stored session's status.
+
+```bash
+export RESEARCHOS_COORDINATOR_SELECTOR=laya            # laya (default) | rules
+export RESEARCHOS_COORDINATOR_LAYA_MIN_CONFIDENCE=0.5  # below this, use rules
+export RESEARCHOS_COORDINATOR_LAYA_TIMEOUT=30          # seconds per choice
+```
+
+Without the `laya` package, or on timeout, error or low confidence, the rule
+choice is used and the reason is stored on the step. Sessions start `running`
+and end in exactly one terminal status (`done`, `waiting_human`,
+`budget_exhausted`, `stopped`, `failed`, `no_progress`, `interrupted`); each
+transition is validated and recorded with its reason in `transitions`, and the
+final decision (candidates, blocked actions, report evaluation) is stored as
+`decision`. Sessions stop on `done`, the step/minute/research-run budgets, two
+consecutive failures, two steps with no state change, or a research run that
+added no claims (`no_progress` / `low_yield`). `usage` reports the steps,
+minutes and research runs actually used next to their limits.
+
+| Purpose | Route |
+|---|---|
+| Preview next step | `GET /api/projects/{id}/coordinator/next?selector=` |
+| Start / list sessions | `POST` / `GET /api/projects/{id}/coordinator/sessions` |
+| Session detail / stop | `GET .../sessions/{sid}`, `POST .../sessions/{sid}/stop` |
+
+### Model consumption
+
+Model calls are **off by default**. Without `RESEARCHOS_MODEL_ENABLED=1`,
+`create_app()` builds no model client and agents keep their deterministic
+paths, so tests and the offline demo do not make network calls.
+
+Enable the gateway and pick a provider (install the model extra first:
+`pip install -e ".[researchos,llm]"`):
+
+```bash
+export RESEARCHOS_MODEL_ENABLED=1
+export RESEARCHOS_MODEL_PROVIDER=groq       # groq | ollama | nvidia | openrouter | hf
+export RESEARCHOS_MODEL_ID=openai/gpt-oss-20b
+export RESEARCHOS_MODEL_TIMEOUT_S=20
+export RESEARCHOS_MODEL_MAX_TOKENS=2048
+export RESEARCHOS_MAX_RETRIES=2
+export RESEARCHOS_MODEL_TPM=8000            # optional: provider tokens-per-minute allowance
+export RESEARCHOS_MODEL_FALLBACKS=openrouter:openai/gpt-oss-20b   # optional failover
+export RESEARCHOS_LLM_CLAIM_EXTRACTION=1
+export GROQ_API_KEY=...
+researchos-api
+```
+
+`RESEARCHOS_MODEL_ID` defaults to the provider preset (`qwen3:8b` for Ollama,
+`meta/llama-3.3-70b-instruct` for NVIDIA, and so on). `RESEARCHOS_MODEL_MAX_TOKENS`
+sets the maximum completion length (default `2048`). `RESEARCHOS_MODEL_BASE_URL`
+and `RESEARCHOS_MODEL_API_KEY` are optional escape hatches for self-hosted or
+proxied OpenAI-compatible endpoints. Only `src/researchos/gateway/model.py`
+imports a provider SDK; agents and skills receive a plain
+`(prompt, system="") -> str` callable.
+
+`RESEARCHOS_MODEL_FALLBACKS` is an opt-in, ordered list of `provider` or
+`provider:model` entries. When a call still fails after its retries, the next
+provider is tried with its own preset endpoint and API-key variable (for
+example `OPENROUTER_API_KEY`); a stream fails over only before its first answer
+text. Prompts are sized for the smallest context window in the chain. Usage
+totals include fallback calls, and `/api/model/usage` lists them per model.
+
+### How a chat turn works
+
+Each chat message is routed before any work starts
+(`researchos.orchestration.turn_router`):
+
+| Route | When | What runs |
+| --- | --- | --- |
+| `conversation` | Follow-ups about the conversation ("explain point 2", "make that a table", "why?") | No retrieval or search; answers from the conversation plus the evidence earlier turns already used |
+| `research` | Substantive questions | Project evidence (plus the session's working set); external search only when project memory has a gap or new literature is requested |
+| `deep_research` | Broad or multi-part questions ("literature review of …") | A lead plans 2–4 subtasks, parallel analyst subagents work them, the lead synthesizes their findings |
+| `clarify` | Uninterpretable turns ("explain that" with no conversation) | Asks a question instead of guessing |
+| `coordinate` | "What should we do next?", "run the coordinator" | Previews or starts the project coordinator |
+
+`conversation` and `deep_research` need a synthesis model; without one they
+fall back to `research`. Rules route by default, with no model call before the
+first token. `RESEARCHOS_TURN_ROUTER=model` (or `laya`) lets a model (or Laya)
+choose among the allowed routes, falling back to the rule decision on timeout
+(`RESEARCHOS_TURN_ROUTER_TIMEOUT`, default 8 s), error, invalid route or
+confidence below 0.5.
+
+**Context-window budgeting.** The prompt is sized from the model's real
+context window: the window minus the reply reserve
+(`RESEARCHOS_MODEL_MAX_TOKENS`), prompt scaffolding and a 3% margin. The window
+comes from `RESEARCHOS_MODEL_CONTEXT_WINDOW` when set, otherwise from the known
+window of the model ID (for example 131k for gpt-oss and Llama 3.3, 1M for
+Gemini). Ollama defaults to 8k because it serves its configured `num_ctx`.
+Without a model, `RESEARCHOS_CONTEXT_WINDOW` sizes the evidence path.
+`RESEARCHOS_CONTEXT_MAX_INPUT_TOKENS` optionally caps the prompt for cost or
+latency. When the provider's per-request limit is known — `RESEARCHOS_MODEL_TPM`,
+or the tokens-per-minute allowance the gateway learns from the provider's first
+rate-limit or 413 "request too large" error — the prompt is also sized so one
+request (prompt plus reply) fits under it. The budget is split by route between
+conversation, project memory, evidence and subagent findings, and any share a
+section cannot use flows to the others; memory and findings are trimmed to
+their shares.
+
+**Evidence packing** (`researchos.orchestration.packing`) scores candidates by
+retrieval score, relevance to the question and continuity (evidence this
+conversation or a subagent already used), drops near-duplicates, picks with
+maximal marginal relevance, and fits each item at the richest tier the budget
+allows: full text, the most relevant passages, or a one-line summary. Sources
+are grouped, the strongest material is placed at the start and end of the
+prompt, and the run records what was included, condensed or dropped and why.
+
+**Streaming.** When the gateway can stream, the answer streams as Markdown with
+inline `[Node:id]` citations (SSE `delta` events), plus the provider's reasoning
+summary when it sends one (`thinking` events). Citations to evidence that was
+not supplied are removed and reported. Set `RESEARCHOS_STREAM_ANSWERS=0` to use
+the structured JSON answer instead. A follow-up typed while an answer is
+streaming is queued, and closing the stream (Stop) cancels the run.
+
+A model outage is never fatal. A failed call degrades the answer to the
+deterministic evidence bullets and sets `"status": "degraded"` on the run
+(`success` stays `true`). An invalid API key also trips a circuit breaker after
+the first 401, so ingestion does not retry a dead provider for every node.
+Rate-limit responses are retried after the provider's own hint (for example
+Groq's `try again in 18.4s`), capped at 30 s per attempt.
+
+A prompt the provider rejects as too large (HTTP 413) is not retried
+unchanged: the gateway records the stated limit, the workflow repacks the
+evidence into a smaller budget and retries once, and the run carries a
+`context_reduced` alert. Deep-research analysts do the same for their own
+evidence packs. Once the tokens-per-minute allowance is known, the gateway
+paces calls (including parallel analysts) to stay inside the rolling minute,
+waiting at most 60 s per call, and trims the reply reserve when a prompt would
+otherwise push one request over the limit.
+
+Free provider tiers cap tokens per minute (Groq's free tier is 8k TPM).
+Reading a batch of fresh abstracts can spend that entire window before the
+answer is written, so set `RESEARCHOS_LLM_CLAIM_EXTRACTION=0` to keep abstract
+claim extraction on the deterministic sentence splitter and reserve the model
+call budget for synthesis and verification. The checked-in demo corpus already
+ships 180 claims, so this only affects newly fetched papers.
+
+```python
+from researchos.gateway import create_model_gateway
+
+gateway = create_model_gateway()          # None when disabled
+if gateway is not None:
+    text = gateway.complete("Summarize this abstract...", system="Be terse.")
+    data = gateway.complete_json("Return {\"claims\": [...]}")
+```
+
+Every call records prompt/completion/total tokens and latency (estimating at
+4 characters per token when a provider omits usage). Inspect the running
+process totals at `GET /api/model/usage`; `gateway.usage()` and
+`gateway.usage_by_model()` expose the same counters in-process.
+
+Failures are not hidden: the gateway raises `ModelCallError` after its bounded
+retries, and the synthesizer reports `success=false` with an `llm_failure`
+alert instead of returning a 200 that looks successful. `RESEARCHOS_MAX_RETRIES`
+is capped at 10, and `temperature` overrides are validated against `0..2`.
+The test suite clears model variables and ignores the project `.env`, so local
+provider settings never leak into it.
+
+### Literature search outcomes
+
+Provider failures are no longer flattened into an empty result list. The
+list-returning functions remain for compatibility, and the outcome-aware API
+reports what actually happened:
+
+```python
+from researchos.skills.literature_search import LiteratureSearchSkill
+
+skill = LiteratureSearchSkill()
+outcome = skill.search_with_outcome("graph neural networks", provider="both")
+
+outcome.status          # ok | empty | partial | error
+outcome.results         # deduplicated list[PaperResult]
+outcome.errors          # {"semantic_scholar": "HTTPError: 429 ..."}
+outcome.to_dict()       # per-provider status, error type, cache/latency/transport
+```
+
+`provider="both"` queries arXiv, Semantic Scholar, and the keyless OpenAlex API;
+pass `"arxiv"`, `"semantic_scholar"`, or `"openalex"` to narrow it. Each
+per-provider entry reports `transport` (`mcp` or `http` for arXiv), so a demo
+can show that the MCP server actually served the query.
+
+`RetrieverAgent` exposes the same payload as
+`data["external_search"]` and mirrors the status in its metadata, so an
+outage is visible in the API/SSE stream instead of looking like "no papers
+found". It reports `skipped` when the graph already has enough context, and
+`unknown` for injected custom skills that only implement `search()`. Provider
+errors are never cached; successful and genuinely empty responses are.
+
+The status is carried all the way out:
+
+- `POST /api/search` returns `status` (`ok` / `empty` / `partial` / `error` /
+  `unknown`), per-provider `providers` detail (error type, HTTP status, cache
+  hit, latency), and an `errors` map, alongside the usual `results` / `total`.
+- `POST /api/chat` and the `/api/stream` `done` event include the
+  `external_search` payload, so a client can distinguish "no papers" from
+  "provider down".
+- A total provider failure marks the retriever step failed
+  (`success=false`, error listing per-provider causes) and the router reports
+  `success=false` with `metadata.partial` and `metadata.failed_agents`. A
+  partial failure stays successful but is flagged `metadata.degraded`.
+- The cache opens one SQLite connection per thread, so the API's worker-thread
+  pipeline (`/api/stream`) no longer crashes the retriever.
 
 ### Evaluation
 
@@ -226,6 +690,7 @@ objects when available.
 
 ```bash
 pytest tests/test_agents.py tests/test_skills.py tests/test_api.py \
-       tests/test_workspace_api.py tests/test_eval_harness.py
+       tests/test_workspace_api.py tests/test_eval_harness.py \
+       tests/test_model_gateway.py tests/test_literature_search_outcomes.py \
+       tests/test_evidence_api.py
 ```
-

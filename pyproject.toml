@@ -20,6 +20,9 @@ dependencies = [
 nlp = ["spacy>=3.0"]
 binary = ["msgpack>=1.0"]
 llm = ["openai>=1.0"]
+# Native Gemini SDK for RESEARCHOS_MODEL_PROVIDER=gemini-native (the default
+# "gemini" provider only needs the llm extra).
+gemini = ["google-genai>=1.50"]
 local-embeddings = ["sentence-transformers>=3.0"]
 researchos = [
     "fastapi>=0.110",
@@ -28,13 +31,19 @@ researchos = [
     "pymupdf>=1.24",
     "sse-starlette>=2.0",
 ]
+orchestration = ["langgraph>=1.0"]
+mcp = ["mcp>=1.0"]
+web = ["ddgs>=9.0"]
+documents = ["python-docx>=1.1"]
+# System-1 context selector (pulls in torch/transformers; requires Python 3.10+)
+laya = ["laya>=0.5; python_version >= '3.10'"]
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "pytest-asyncio>=0.23",
 ]
 all = [
-    "ctxflow[nlp,binary,llm,local-embeddings,researchos,dev]",
+    "ctxflow[nlp,binary,llm,gemini,local-embeddings,researchos,orchestration,mcp,web,documents,laya,dev]",
     "spacy>=3.0",
     "msgpack>=1.0",
     "fastapi>=0.110",
@@ -42,6 +51,10 @@ all = [
     "httpx>=0.27",
     "pymupdf>=1.24",
     "sse-starlette>=2.0",
+    "langgraph>=1.0",
+    "mcp>=1.0",
+    "ddgs>=9.0",
+    "python-docx>=1.1",
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "pytest-asyncio>=0.23",
@@ -56,7 +69,7 @@ where = ["src"]
 include = ["ctxflow*", "researchos*"]
 
 [tool.setuptools.package-data]
-researchos = ["web/*.html", "web/*.css", "web/*.js"]
+researchos = ["web/*.html", "web/*.css", "web/*.js", "web/assets/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "description": "Synthetic two-page paper used to measure heuristic PDF claim extraction (recall, page and section attribution).",
+  "title": "Sparse Retrieval for Long Context",
+  "pages": [
+    [
+      {"heading": "Introduction"},
+      {"text": "We propose a sparse retrieval method for long documents."},
+      {"text": "Dense attention scales quadratically with context length."},
+      {"heading": "Method"},
+      {"text": "The approach selects the top sixty-four passages per query."}
+    ],
+    [
+      {"heading": "Results"},
+      {"text": "The method achieves 91% accuracy on the benchmark."},
+      {"text": "We found that latency drops by half at 32k tokens."},
+      {"heading": "References"},
+      {"text": "Smith, J. Attention at scale. 2021"},
+      {"text": "Lee, K. Retrieval models. 2020"}
+    ]
+  ],
+  "expected_claims": [
+    {"contains": "We propose a sparse retrieval method", "section": "Introduction", "page": 1, "type": "method"},
+    {"contains": "Dense attention scales quadratically", "section": "Introduction", "page": 1, "type": "claim"},
+    {"contains": "selects the top sixty-four passages", "section": "Method", "page": 1, "type": "method"},
+    {"contains": "achieves 91% accuracy", "section": "Results", "page": 2, "type": "result"},
+    {"contains": "latency drops by half", "section": "Results", "page": 2, "type": "finding"}
+  ],
+  "expected_references": 2,
+  "thresholds": {"recall": 0.8, "page_accuracy": 1.0, "section_accuracy": 1.0, "max_spurious": 1}
+}

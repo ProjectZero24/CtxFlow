@@ -11,14 +11,17 @@ from fastapi.testclient import TestClient
 
 from researchos.api.server import create_app
 from researchos.gateway import (
+    PROVIDER_PRESETS,
     ModelCallError,
     ModelConfig,
     ModelConfigError,
     ModelGateway,
     ModelGatewayError,
+    ModelRequestTooLargeError,
     ModelResponseError,
     create_model_gateway,
     estimate_tokens,
+    load_fallback_configs,
     load_model_config,
     model_enabled,
 )
@@ -113,16 +116,56 @@ class TestConfiguration:
     def test_falsey_flag_values(self, value):
         assert model_enabled({"RESEARCHOS_MODEL_ENABLED": value}) is False
 
-    def test_defaults_to_groq_preset(self):
-        cfg = load_model_config({"GROQ_API_KEY": "gsk-test"})
-        assert cfg.provider == "groq"
-        assert cfg.model_id == "openai/gpt-oss-20b"
-        assert cfg.base_url == "https://api.groq.com/openai/v1"
-        assert cfg.api_key == "gsk-test"
+    def test_defaults_to_gemini_preset(self):
+        cfg = load_model_config({"GEMINI_API_KEY": "gem-test"})
+        assert cfg.provider == "gemini"
+        assert cfg.model_id == "gemini-4-hydrogen"
+        assert cfg.base_url == "https://generativelanguage.googleapis.com/v1beta/openai/"
+        assert cfg.api_key == "gem-test"
         assert cfg.timeout_s == 20.0
         assert cfg.max_retries == 2
         assert cfg.temperature == 0.0
-        assert cfg.max_tokens == 512
+        assert cfg.max_tokens == 8192
+        assert cfg.reasoning_effort == "low"
+        assert cfg.json_schema is True
+        assert cfg.resolved_context_window == 1_048_576
+
+    def test_gemini_accepts_google_api_key(self):
+        cfg = load_model_config({"GOOGLE_API_KEY": "goog"})
+        assert cfg.api_key == "goog"
+        # GEMINI_API_KEY wins when both are set.
+        cfg = load_model_config({"GOOGLE_API_KEY": "goog", "GEMINI_API_KEY": "gem"})
+        assert cfg.api_key == "gem"
+
+    def test_reasoning_effort_override_and_default_opt_out(self):
+        env = {"GEMINI_API_KEY": "k"}
+        assert load_model_config({**env, "RESEARCHOS_MODEL_REASONING_EFFORT": "HIGH"}).reasoning_effort == "high"
+        assert load_model_config({**env, "RESEARCHOS_MODEL_REASONING_EFFORT": "default"}).reasoning_effort is None
+        with pytest.raises(ModelConfigError, match="REASONING_EFFORT"):
+            load_model_config({**env, "RESEARCHOS_MODEL_REASONING_EFFORT": "turbo"})
+
+    def test_groq_preset(self):
+        cfg = load_model_config({"RESEARCHOS_MODEL_PROVIDER": "groq", "GROQ_API_KEY": "gsk-test"})
+        assert cfg.provider == "groq"
+        assert cfg.model_id == "openai/gpt-oss-20b"
+        assert cfg.base_url == "https://api.groq.com/openai/v1"
+        assert cfg.max_tokens == 2048
+        assert cfg.reasoning_effort is None
+
+    def test_gemini_native_preset(self):
+        cfg = load_model_config({"RESEARCHOS_MODEL_PROVIDER": "gemini-native", "GEMINI_API_KEY": "k"})
+        assert cfg.provider == "gemini-native"
+        assert PROVIDER_PRESETS["gemini-native"].native is True
+        assert cfg.reasoning_effort == "low"
+
+    def test_completion_limit_can_be_configured(self):
+        cfg = load_model_config(
+            {
+                "RESEARCHOS_MODEL_PROVIDER": "ollama",
+                "RESEARCHOS_MODEL_MAX_TOKENS": "4096",
+            }
+        )
+        assert cfg.max_tokens == 4096
 
     def test_provider_and_overrides(self):
         cfg = load_model_config(
@@ -155,10 +198,12 @@ class TestConfiguration:
         "env, message",
         [
             ({"RESEARCHOS_MODEL_PROVIDER": "nope"}, "Unsupported"),
-            ({"RESEARCHOS_MODEL_TIMEOUT_S": "abc", "GROQ_API_KEY": "k"}, "number"),
-            ({"RESEARCHOS_MODEL_TIMEOUT_S": "0", "GROQ_API_KEY": "k"}, "> 0"),
-            ({"RESEARCHOS_MAX_RETRIES": "-1", "GROQ_API_KEY": "k"}, ">= 0"),
-            ({"RESEARCHOS_MAX_RETRIES": "1000", "GROQ_API_KEY": "k"}, "<= 10"),
+            ({"RESEARCHOS_MODEL_TIMEOUT_S": "abc", "GEMINI_API_KEY": "k"}, "number"),
+            ({"RESEARCHOS_MODEL_TIMEOUT_S": "0", "GEMINI_API_KEY": "k"}, "> 0"),
+            ({"RESEARCHOS_MAX_RETRIES": "-1", "GEMINI_API_KEY": "k"}, ">= 0"),
+            ({"RESEARCHOS_MAX_RETRIES": "1000", "GEMINI_API_KEY": "k"}, "<= 10"),
+            ({"RESEARCHOS_MODEL_MAX_TOKENS": "not-a-number", "GEMINI_API_KEY": "k"}, "integer"),
+            ({"RESEARCHOS_MODEL_MAX_TOKENS": "0", "GEMINI_API_KEY": "k"}, "> 0"),
         ],
     )
     def test_invalid_config_raises(self, env, message):
@@ -168,16 +213,18 @@ class TestConfiguration:
     def test_missing_provider_key_raises(self):
         with pytest.raises(ModelConfigError, match="GROQ_API_KEY"):
             load_model_config({"RESEARCHOS_MODEL_PROVIDER": "groq"})
+        with pytest.raises(ModelConfigError, match="GEMINI_API_KEY"):
+            load_model_config({})
 
     def test_create_gateway_disabled_returns_none(self):
-        assert create_model_gateway({"GROQ_API_KEY": "gsk-test"}) is None
+        assert create_model_gateway({"GEMINI_API_KEY": "gem-test"}) is None
 
     def test_create_gateway_enabled(self):
         gateway = create_model_gateway(
-            {"RESEARCHOS_MODEL_ENABLED": "1", "GROQ_API_KEY": "gsk-test"}
+            {"RESEARCHOS_MODEL_ENABLED": "1", "GEMINI_API_KEY": "gem-test"}
         )
         assert isinstance(gateway, ModelGateway)
-        assert gateway.config.provider == "groq"
+        assert gateway.config.provider == "gemini"
 
     def test_lazy_client_uses_resolved_config(self, monkeypatch):
         openai = pytest.importorskip("openai")
@@ -216,7 +263,7 @@ class TestCompletion:
         sent = client.completions.calls[0]
         assert sent["model"] == "test-model"
         assert sent["temperature"] == 0.0
-        assert sent["max_tokens"] == 512
+        assert sent["max_tokens"] == 2048
         assert sent["messages"] == [
             {"role": "system", "content": "system"},
             {"role": "user", "content": "prompt"},
@@ -230,6 +277,14 @@ class TestCompletion:
         assert usage["estimated_calls"] == 0
         assert usage["latency_ms"] >= 0
         assert gateway.usage_by_model()["test-model"]["calls"] == 1
+        assert "reasoning_effort" not in sent
+
+    def test_reasoning_effort_is_sent_when_configured(self):
+        gateway, client, _ = gateway_with([response("ok"), [stream_chunk(content="hi")]],
+                                          reasoning_effort="low")
+        gateway.complete("prompt")
+        list(gateway.stream("prompt"))
+        assert [call["reasoning_effort"] for call in client.completions.calls] == ["low", "low"]
 
     def test_gateway_is_an_agent_style_callable(self):
         gateway, client, _ = gateway_with([response("ok")])
@@ -239,6 +294,29 @@ class TestCompletion:
             "role": "system",
             "content": "be terse",
         }
+
+    def test_stream_yields_reasoning_and_content_and_records_usage(self):
+        def chunk(content=None, reasoning=None):
+            delta = SimpleNamespace(content=content, reasoning=reasoning)
+            return SimpleNamespace(choices=[SimpleNamespace(delta=delta)], usage=None)
+
+        gateway, client, _ = gateway_with(
+            [[chunk(reasoning="think"), chunk(content="Hel"), chunk(content="lo")]]
+        )
+
+        assert list(gateway.stream("prompt")) == [
+            ("reasoning", "think"),
+            ("content", "Hel"),
+            ("content", "lo"),
+        ]
+        assert client.completions.calls[0]["stream"] is True
+        assert gateway.usage()["calls"] == 1
+        assert gateway.context_window == 32_768  # unknown model id: conservative default
+
+        empty, _, _ = gateway_with([[chunk(reasoning="only thinking")]])
+        with pytest.raises(ModelCallError, match="empty"):
+            list(empty.stream("prompt"))
+        assert empty.usage()["failures"] == 1
 
     def test_per_call_temperature_is_validated(self):
         gateway, client, _ = gateway_with([response("ok")])
@@ -275,6 +353,33 @@ class TestCompletion:
         assert usage["failures"] == 0
         assert sleeps == [0.25, 0.5]
 
+    def test_rate_limit_hint_from_message_is_honoured(self):
+        """Groq free tiers report "try again in 18.4s"; sleeping 0.25s is futile."""
+        error = StatusError(
+            429,
+            "Rate limit reached for model in organization on tokens per minute. "
+            "Please try again in 18.397s.",
+        )
+        gateway, _, sleeps = gateway_with([error, response("ok")])
+
+        assert gateway.complete("prompt") == "ok"
+        assert sleeps == [18.397]
+
+    def test_rate_limit_hint_from_header_is_honoured(self):
+        error = StatusError(429, "slow down")
+        error.response = SimpleNamespace(headers={"retry-after": "2.5"})
+        gateway, _, sleeps = gateway_with([error, response("ok")])
+
+        assert gateway.complete("prompt") == "ok"
+        assert sleeps == [2.5]
+
+    def test_rate_limit_hint_is_capped(self):
+        error = StatusError(429, "Please try again in 300s.")
+        gateway, _, sleeps = gateway_with([error, response("ok")])
+
+        assert gateway.complete("prompt") == "ok"
+        assert sleeps == [30.0]
+
     def test_non_retryable_error_fails_immediately(self):
         gateway, _, sleeps = gateway_with([StatusError(401)])
 
@@ -285,6 +390,20 @@ class TestCompletion:
         assert gateway.usage()["retries"] == 0
         assert gateway.usage()["failures"] == 1
         assert sleeps == []
+
+    def test_auth_failure_trips_a_circuit_breaker(self):
+        """An invalid key must not be retried on every later call."""
+        gateway, client, _ = gateway_with([StatusError(401), response("ok")])
+        calls_before = len(client.completions.calls)
+
+        with pytest.raises(ModelCallError):
+            gateway.complete("first")
+
+        # The second call fails fast without touching the provider.
+        with pytest.raises(ModelCallError, match="authentication failure"):
+            gateway.complete("second")
+
+        assert len(client.completions.calls) == calls_before + 1
 
     def test_exhausted_retries_raises_with_attempt_count(self):
         gateway, _, sleeps = gateway_with(
@@ -324,6 +443,136 @@ class TestCompletion:
         assert gateway.usage()["calls"] == 0
         assert gateway.usage()["total_tokens"] == 0
         assert gateway.usage_by_model() == {}
+
+
+# ---------------------------------------------------------------------------
+# Provider token limits and fallbacks
+# ---------------------------------------------------------------------------
+
+GROQ_413 = (
+    "Error code: 413 - {'error': {'message': 'Request too large for model "
+    "`openai/gpt-oss-120b` in organization `org_abc` service tier `on_demand` on "
+    "tokens per minute (TPM): Limit 8000, Requested 10964, please reduce your "
+    "message size and try again.'}}"
+)
+
+
+def stream_chunk(content=None, reasoning=None):
+    delta = SimpleNamespace(content=content, reasoning=reasoning)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)], usage=None)
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class TestTokenLimits:
+    def test_request_too_large_is_reported_concisely_and_the_limit_learned(self):
+        gateway, client, sleeps = gateway_with([StatusError(413, GROQ_413), response("ok")])
+
+        with pytest.raises(ModelRequestTooLargeError) as excinfo:
+            gateway.complete("prompt")
+
+        error = excinfo.value
+        assert (error.limit_tokens, error.requested_tokens) == (8000, 10964)
+        assert "requested 10,964 tokens, limit 8,000" in str(error)
+        assert "org_abc" not in str(error)
+        assert sleeps == [] and len(client.completions.calls) == 1  # not retried
+        assert gateway.request_token_limit == 8000
+
+        # The next request's completion reserve is trimmed so it fits the limit.
+        gateway.complete("x" * 24_000)  # ~6000 prompt tokens
+        assert client.completions.calls[-1]["max_tokens"] == int(8000 * 0.95) - 6000
+
+    def test_calls_are_paced_to_the_tokens_per_minute_allowance(self):
+        clock = FakeClock()
+        gateway = ModelGateway(
+            config(tokens_per_minute=1000, max_tokens=300),
+            client=FakeClient([response("ok", 200, 400, 600)]),
+            sleep=clock.sleep,
+            clock=clock,
+        )
+
+        gateway.complete("x" * 1600)  # reserves 400 + 300, settles to 600 used
+        assert clock.sleeps == []
+        gateway.complete("x" * 1600)  # 600 + 700 > 1000: wait for the window
+
+        assert clock.sleeps == [60.0]
+
+
+class TestFallbacks:
+    def test_failed_call_uses_the_next_provider_and_usage_includes_it(self):
+        fallback, _, _ = gateway_with(
+            [response("from fallback")], provider="openrouter", model_id="fb-model"
+        )
+        primary = ModelGateway(
+            config(max_retries=0),
+            client=FakeClient([StatusError(503)]),
+            sleep=lambda _: None,
+            fallbacks=[fallback],
+        )
+
+        assert primary.complete("prompt") == "from fallback"
+        assert primary.usage()["calls"] == 1 and primary.usage()["failures"] == 1
+        assert set(primary.usage_by_model()) == {"test-model", "fb-model"}
+
+    def test_stream_falls_back_only_before_answer_text(self):
+        def fallback_gateway():
+            gateway, client, _ = gateway_with([[stream_chunk(content="hi")]], model_id="fb")
+            return gateway, client
+
+        fallback, _ = fallback_gateway()
+        primary = ModelGateway(
+            config(max_retries=0),
+            client=FakeClient([StatusError(413, GROQ_413)]),
+            fallbacks=[fallback],
+        )
+        assert list(primary.stream("prompt")) == [("content", "hi")]
+
+        def dropped():
+            yield stream_chunk(content="partial")
+            raise ConnectionError("connection dropped")
+
+        fallback, fallback_client = fallback_gateway()
+        primary = ModelGateway(
+            config(max_retries=0), client=FakeClient([dropped()]), fallbacks=[fallback]
+        )
+        with pytest.raises(ModelCallError, match="interrupted"):
+            list(primary.stream("prompt"))
+        assert fallback_client.completions.calls == []
+
+    def test_fallback_providers_use_their_own_presets(self):
+        env = {
+            "RESEARCHOS_MODEL_PROVIDER": "groq",
+            "GROQ_API_KEY": "g",
+            "OPENROUTER_API_KEY": "o",
+            "RESEARCHOS_MODEL_ID": "primary-model",
+            "RESEARCHOS_MODEL_BASE_URL": "http://primary.local/v1",
+            "RESEARCHOS_MODEL_FALLBACKS": "openrouter:openai/gpt-oss-20b, ollama:qwen3:8b",
+        }
+
+        configs = load_fallback_configs(env)
+
+        assert [(c.provider, c.model_id) for c in configs] == [
+            ("openrouter", "openai/gpt-oss-20b"),
+            ("ollama", "qwen3:8b"),
+        ]
+        assert configs[0].base_url == PROVIDER_PRESETS["openrouter"].base_url
+        assert configs[0].api_key == "o"
+        # The prompt is sized for the smallest window in the chain (Ollama 8k).
+        gateway = create_model_gateway({**env, "RESEARCHOS_MODEL_ENABLED": "1"})
+        assert gateway.context_window == 8_192
+        with pytest.raises(ModelConfigError, match="RESEARCHOS_MODEL_FALLBACKS"):
+            load_fallback_configs({"RESEARCHOS_MODEL_FALLBACKS": "nvidia"})
 
 
 # ---------------------------------------------------------------------------
@@ -491,7 +740,12 @@ class TestSynthesisFailurePropagation:
         assert any(alert["type"] == "llm_failure" for alert in body["alerts"])
         assert "synthesis model was unavailable" in body["answer"]
 
-    def test_stream_marks_synthesizer_as_failed(self):
+    def test_stream_degrades_when_synthesizer_fails(self):
+        """A broken model gateway should result in a degraded (not failed) run.
+
+        The new ResearchWorkflow SSE done-event carries status/degraded/errors
+        instead of the old SkillRouter pipeline_results array.
+        """
         app = create_app(model_gateway=BrokenGateway())
         with TestClient(app) as client:
             seed_claim(app)
@@ -511,14 +765,17 @@ class TestSynthesisFailurePropagation:
                             done = payload
                             break
 
-        assert done is not None
-        synthesizer = next(
-            item
-            for item in done["data"]["pipeline_results"]
-            if item["agent"] == "synthesizer"
-        )
-        assert synthesizer["success"] is False
-        assert "Model synthesis failed" in synthesizer["error"]
+        assert done is not None, "Stream did not emit a 'done' event"
+        # A broken model must degrade the answer, not fail the run: the graph
+        # evidence and the verdict are still usable.
+        assert done.get("status") == "degraded"
+        assert done.get("success") is True
+        assert done.get("degraded") is True
+        assert done.get("errors")
+        # Answer must be present (heuristic fallback when LLM fails).
+        assert done.get("answer")
+        # Secrets must not leak into the response.
+        assert "api_key" not in json.dumps(done)
 
 
 # ---------------------------------------------------------------------------

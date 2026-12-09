@@ -12,7 +12,7 @@ import math
 import re
 from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Iterable, Protocol, Sequence
 from uuid import uuid4
@@ -99,6 +99,7 @@ class Memory:
     tier: MemoryTier = MemoryTier.EPISODIC
     created_at: datetime = field(default_factory=_now)
     session_id: str | None = None
+    project_id: str = "default"
     source: str = ""
     importance: float = 0.0
     access_count: int = 0
@@ -168,6 +169,71 @@ class Subgraph:
     edges: list[Edge]
 
 
+class StorageTier(str, Enum):
+    """Paging temperature; distinct from the cognitive ``MemoryTier``."""
+
+    HOT = "hot"
+    WARM = "warm"
+    COLD = "cold"
+
+
+HOT_IMPORTANCE = 0.8
+HOT_WINDOW = timedelta(days=1)
+_COLD_VALIDITY = (ValidityState.SUPERSEDED, ValidityState.STALE)
+
+
+def storage_tier(
+    memory: Memory,
+    *,
+    now: datetime | None = None,
+    hot_window: timedelta = HOT_WINDOW,
+    hot_importance: float = HOT_IMPORTANCE,
+) -> StorageTier:
+    """Deterministic paging tier; the PostgreSQL ``list_page`` filter mirrors it."""
+
+    if memory.archived or memory.validity in _COLD_VALIDITY:
+        return StorageTier.COLD
+    current = now or _now()
+    if (
+        memory.tier is MemoryTier.WORKING
+        or memory.importance >= hot_importance
+        or memory.created_at >= current - hot_window
+    ):
+        return StorageTier.HOT
+    return StorageTier.WARM
+
+
+@dataclass(frozen=True)
+class MemoryPage:
+    """One keyset page of memories; ``next_cursor`` is ``None`` on the last page."""
+
+    memories: list[Memory]
+    next_cursor: str | None = None
+
+
+class PagedMemoryStore(Protocol):
+    """Optional paged-read capability; not required by ``MemoryStore``."""
+
+    async def list_page(
+        self,
+        *,
+        project_id: str = "default",
+        cursor: str | None = None,
+        limit: int = 100,
+        tier: StorageTier | None = None,
+        types: Iterable[MemoryType] | None = None,
+        now: datetime | None = None,
+    ) -> MemoryPage: ...
+
+    async def edges_for(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        project_id: str = "default",
+        direction: str = "out",
+    ) -> list[Edge]: ...
+
+
 class MemoryStore(Protocol):
     """Async storage contract shared by production and test implementations."""
 
@@ -178,6 +244,8 @@ class MemoryStore(Protocol):
         memory_id: str,
         version: int | None = None,
         as_of: datetime | None = None,
+        *,
+        project_id: str = "default",
     ) -> Memory | None: ...
 
     async def create_version(
@@ -189,6 +257,7 @@ class MemoryStore(Protocol):
         actor: str,
         *,
         embedding: Sequence[float] | None = None,
+        project_id: str = "default",
     ) -> int: ...
 
     async def search(
@@ -197,6 +266,7 @@ class MemoryStore(Protocol):
         query_text: str,
         k: int,
         *,
+        project_id: str = "default",
         types: Iterable[MemoryType] | None = None,
         include_archived: bool = False,
         include_history: bool = False,
@@ -207,6 +277,7 @@ class MemoryStore(Protocol):
         self,
         memory_id: str,
         *,
+        project_id: str = "default",
         depth: int,
         relations: Iterable[Relation] | None = None,
         direction: str = "both",
@@ -214,7 +285,6 @@ class MemoryStore(Protocol):
         fanout_cap: int = 20,
     ) -> Subgraph: ...
 
-    async def get_version_history(self, memory_id: str) -> list[MemoryVersion]: ...
-
-    async def record_access(self, memory_id: str) -> None: ...
-
+    async def get_version_history(
+        self, memory_id: str, *, project_id: str = "default"
+    ) -> list[MemoryVersion]: ...

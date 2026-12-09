@@ -1,0 +1,39 @@
+﻿{
+  "environment": {
+    "run_at_utc": "2026-11-29T05:56:41+00:00",
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "ctxflow_rust_binding": "0.1.0"
+  },
+  "workload": {
+    "nodes_requested": 10000,
+    "degree": 8,
+    "generated_edges": 80000,
+    "nodes": 10000,
+    "edges": 79998,
+    "bfs_queries": 100,
+    "seed": 42
+  },
+  "python_networkx": {
+    "ingest_s": 2.3996,
+    "heap_bytes_tracemalloc": 56408533,
+    "bfs": {
+      "p50_ms": 0.2155,
+      "p95_ms": 0.3641
+    }
+  },
+  "rust_core_via_pyo3": {
+    "per_record_ingest_s_including_ffi_calls": 0.1885,
+    "bulk_ingest_s_including_binding_conversion": 0.1557,
+    "heap_bytes_core_estimate": 14280832,
+    "bfs": {
+      "p50_ms": 0.1841,
+      "p95_ms": 0.3913
+    }
+  },
+  "parity": {
+    "node_and_edge_counts": true,
+    "bfs_sample": true,
+    "note": "Per-record Rust includes one FFI call per node/edge; bulk Rust measures native batch ingestion. Rust does not store Python content/tags/embeddings. Rust heap_bytes is an internal estimate; Python uses tracemalloc."
+  }
+}

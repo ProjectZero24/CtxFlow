@@ -1,0 +1,140 @@
+/* Design tokens: every colour, size and font in the UI comes from here. */
+
+:root {
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 18px;
+
+  --spacing-1: 2px;
+  --spacing-2: 4px;
+  --spacing-3: 6px;
+  --spacing-4: 8px;
+  --spacing-5: 12px;
+  --spacing-6: 16px;
+  --spacing-7: 24px;
+  --spacing-8: 32px;
+
+  --radius-sm: 3px;
+  --radius-md: 5px;
+  --radius-lg: 8px;
+
+  --topbar-h: 40px;
+  --tabs-h: 34px;
+
+  --ease: cubic-bezier(.2, 0, 0, 1);
+  --duration: 120ms;
+}
+
+:root,
+html[data-theme="light"] {
+  color-scheme: light;
+
+  --surface: #f7f7f5;
+  --surface-secondary: #efefec;
+  --surface-elevated: #ffffff;
+  --surface-hover: #e9e9e6;
+  --surface-sunken: #e2e2de;
+
+  --border: #d8d8d3;
+  --border-strong: #c2c2bc;
+
+  --text-primary: #252a31;
+  --text-secondary: #50565e;
+  --text-tertiary: #686d74;
+  --text-disabled: #9a9ea3;
+
+  --accent: #658c75;
+  --accent-strong: #4c6e5a;
+  --accent-subtle: #e3ece6;
+  --accent-contrast: #ffffff;
+  --accent-secondary: #c5a36a;
+  --accent-secondary-text: #8a6a2e;
+
+  --success: #3f7d58;
+  --warning: #9a6b12;
+  --danger: #b3402f;
+  --info: #3d6a8c;
+
+  --shadow-sm: 0 1px 2px rgb(37 42 49 / .06);
+  --shadow-md: 0 6px 20px rgb(37 42 49 / .12);
+  --overlay: rgb(37 42 49 / .28);
+  --focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+
+  --graph-bg: #fbfbfa;
+  --graph-edge: rgb(80 86 94 / .22);
+  --graph-edge-active: rgb(76 110 90 / .75);
+  --graph-label: #252a31;
+  --graph-selected: #4c6e5a;
+  --graph-superseded: #b3402f;
+  --graph-paper: #3d6a8c;
+  --graph-claim: #4c6e5a;
+  --graph-method: #2f7f7a;
+  --graph-result: #8a6a2e;
+  --graph-finding: #a0553f;
+  --graph-hypothesis: #7a6a45;
+  --graph-note: #9a7b3a;
+  --graph-answer: #3f7d58;
+  --graph-source: #4f7a9a;
+  --graph-generic: #7a7f85;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --surface: #1a1c1e;
+  --surface-secondary: #202325;
+  --surface-elevated: #25282b;
+  --surface-hover: #2c3033;
+  --surface-sunken: #151719;
+
+  --border: #33373b;
+  --border-strong: #464b50;
+
+  --text-primary: #e6e6e3;
+  --text-secondary: #b4b6b3;
+  --text-tertiary: #8e918f;
+  --text-disabled: #61656a;
+
+  --accent: #8db59c;
+  --accent-strong: #8db59c;
+  --accent-subtle: #26332c;
+  --accent-contrast: #14201a;
+  --accent-secondary: #c5a36a;
+  --accent-secondary-text: #d9b981;
+
+  --success: #7fb893;
+  --warning: #d9b26a;
+  --danger: #e08a7a;
+  --info: #8db3d1;
+
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / .3);
+  --shadow-md: 0 8px 24px rgb(0 0 0 / .4);
+  --overlay: rgb(0 0 0 / .5);
+
+  --graph-bg: #17191b;
+  --graph-edge: rgb(180 182 179 / .16);
+  --graph-edge-active: rgb(141 181 156 / .7);
+  --graph-label: #e6e6e3;
+  --graph-selected: #a9cbb5;
+  --graph-superseded: #e08a7a;
+  --graph-paper: #8db3d1;
+  --graph-claim: #8db59c;
+  --graph-method: #7cbfb8;
+  --graph-result: #d9b26a;
+  --graph-finding: #d99a84;
+  --graph-hypothesis: #c4b48c;
+  --graph-note: #cfae6e;
+  --graph-answer: #7fb893;
+  --graph-source: #9cbbd2;
+  --graph-generic: #9a9ea3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --duration: 0ms; }
+  *, *::before, *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; }
+}

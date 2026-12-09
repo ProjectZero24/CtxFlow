@@ -12,6 +12,13 @@ Public API surface:
 - :class:`Extractor`, :class:`DefaultExtractor` — pluggable extraction.
 - :class:`LLMExtractor` — LLM-powered extraction.
 - :class:`ContradictionDetector` — supersession/contradiction detection.
+
+**Laya Integration (System-1 Context Selection):**
+
+- :class:`LayaContextSelector` — fast non-autoregressive decision model for
+  learned context selection (task-aware, tool-aware, session-continuous).
+- :class:`LayaMemoryContextProvider` — context provider using Laya for
+  intelligent memory retrieval with calibrated confidence scores.
 """
 
 from __future__ import annotations
@@ -23,6 +30,8 @@ from ctxflow.extraction_cache import ExtractionCache, InMemoryExtractionCache
 from ctxflow.extractors import DefaultExtractor, Extractor
 from ctxflow.governance import GovernanceEngine
 from ctxflow.graph import ContextGraph
+from ctxflow.laya_selector import LayaContextSelector
+from ctxflow.laya_provider import LayaMemoryContextProvider
 from ctxflow.llm_extractor import LLMExtractor
 from ctxflow.models import (
     ContradictionResult,
@@ -61,6 +70,8 @@ __all__ = [
     "ContradictionDetector",
     "ExtractionCache",
     "InMemoryExtractionCache",
+    "LayaContextSelector",
+    "LayaMemoryContextProvider",
 ]
 
 
@@ -201,14 +212,13 @@ class CtxFlow:
         # 3. Explicit link (if source_id provided).
         edge_relation = relation_type or "follows"
         if source_id and self._graph.has_node(source_id):
-            if self._governance.can_add_edge(self._graph, source_id):
-                edge = Edge(
-                    source_id=source_id,
-                    target_id=node.id,
-                    relation_type=edge_relation,
-                    weight=1.0,
-                )
-                self._graph.add_edge(edge)
+            edge = Edge(
+                source_id=source_id,
+                target_id=node.id,
+                relation_type=edge_relation,
+                weight=1.0,
+            )
+            self._governance.add_edge(self._graph, edge)
 
         # 4. Implicit links (top-k tag-similar nodes).
         if self._config.max_link_k > 0:
@@ -220,14 +230,13 @@ class CtxFlow:
             )
             for similar_node, sim_score in similar:
                 # Check degree cap before linking.
-                if self._governance.can_add_edge(self._graph, node.id):
-                    edge = Edge(
-                        source_id=node.id,
-                        target_id=similar_node.id,
-                        relation_type="related_to",
-                        weight=sim_score,
-                    )
-                    self._graph.add_edge(edge)
+                edge = Edge(
+                    source_id=node.id,
+                    target_id=similar_node.id,
+                    relation_type="related_to",
+                    weight=sim_score,
+                )
+                self._governance.add_edge(self._graph, edge)
 
         # 5. Contradiction detection (if enabled).
         should_check = check_contradictions if check_contradictions is not None \
@@ -303,12 +312,28 @@ class CtxFlow:
         # Classify nodes in the chain.
         superseded: List[Node] = []
         source_papers: List[Node] = []
+        seen_superseded = set()
 
         for step in chain.steps:
             if step.node.status == NodeStatus.SUPERSEDED:
-                superseded.append(step.node)
+                if step.node.id not in seen_superseded:
+                    superseded.append(step.node)
+                    seen_superseded.add(step.node.id)
             if step.node.node_type in ("paper", "reference", "source"):
                 source_papers.append(step.node)
+
+        # A claim that *supersedes* an older claim must surface the older node
+        # even though it is not part of the backward provenance chain. The
+        # traced node itself is included because the chain only walks parents.
+        sources = {node_id} | {step.node.id for step in chain.steps}
+        for source_id in sources:
+            for edge in self._graph.get_edges_from(source_id):
+                if edge.relation_type != "supersedes":
+                    continue
+                target = self._graph.get_node(edge.target_id)
+                if target is not None and target.id not in seen_superseded:
+                    superseded.append(target)
+                    seen_superseded.add(target.id)
 
         return ResearchTrace(
             answer_node_id=node_id,
@@ -375,11 +400,15 @@ class CtxFlow:
             ``"json"`` (default) or ``"binary"`` (MessagePack).
         """
         if format == "json":
-            self._graph = import_json(path)
+            self.load_graph(import_json(path))
         elif format == "binary":
-            self._graph = import_binary(path)
+            self.load_graph(import_binary(path))
         else:
             raise ValueError(f"Unknown format: {format!r}. Use 'json' or 'binary'.")
+
+    def load_graph(self, graph: ContextGraph) -> None:
+        """Replace the current graph with *graph* and rebuild dependent engines."""
+        self._graph = graph
         # Rebuild internal references.
         self._query_engine = QueryEngine(
             self._config, self._extractor, self._governance

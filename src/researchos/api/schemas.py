@@ -20,19 +20,29 @@ class ChatRequest(BaseModel):
 
     query: str = Field(..., description="Natural-language query or instruction.")
     session_id: Optional[str] = Field(
-        None, description="Session ID for conversation tracking."
+        None,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._-]+$",
+        description="Session ID for conversation tracking.",
     )
+    project_id: str = Field("default", description="Research project workspace ID.")
     include_trace: bool = Field(
         False, description="Whether to include research trace in the response."
     )
     token_budget: int = Field(
-        2048, description="Token budget for context assembly."
+        2048,
+        ge=1,
+        le=100_000,
+        description="Token budget for context assembly.",
     )
 
 
 class ChatResponse(BaseModel):
     """Response to a chat query."""
 
+    run_id: str = ""
+    session_id: str = "default"
     answer: str = Field(..., description="Generated answer.")
     intent: str = Field("", description="Classified query intent.")
     cited_nodes: List[str] = Field(
@@ -92,6 +102,18 @@ class PaperIngestResponse(BaseModel):
     )
     project_id: str = Field("default", description="Project workspace ID.")
     message: str = ""
+    status: str = Field("ok", description="ok | partial | duplicate")
+    warnings: List[str] = Field(default_factory=list)
+    duplicate_of: Optional[str] = Field(None, description="Existing source node with the same identity.")
+    content_hash: str = ""
+    media_type: str = ""
+    parser: str = ""
+
+
+class DoiResolveRequest(BaseModel):
+    project_id: str = "default"
+    doi: str = Field(..., min_length=3, max_length=300)
+    ingest: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +142,8 @@ class EdgeResponse(BaseModel):
     relation_type: str = "related_to"
     weight: float = 1.0
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    confidence: float = 1.0
+    created_by: str = "rule"
 
 
 class GraphStatsResponse(BaseModel):
@@ -127,6 +151,7 @@ class GraphStatsResponse(BaseModel):
 
     total_nodes: int = 0
     total_edges: int = 0
+    revision: int = 0
     status_distribution: Dict[str, int] = Field(default_factory=dict)
     type_distribution: Dict[str, int] = Field(default_factory=dict)
 
@@ -136,6 +161,50 @@ class GraphDataResponse(BaseModel):
 
     nodes: List[NodeResponse] = Field(default_factory=list)
     edges: List[EdgeResponse] = Field(default_factory=list)
+
+
+class MemoryItemResponse(BaseModel):
+    """One durable memory in a page."""
+
+    id: str
+    text: str
+    memory_type: str
+    tier: str
+    storage_tier: str
+    validity: str
+    importance: float = 0.0
+    access_count: int = 0
+    created_at: str
+    proposed_tier: Optional[str] = None
+    tier_reason: Optional[str] = None
+    tier_router: Optional[str] = None
+
+
+class MemoryEdgeResponse(BaseModel):
+    src: str
+    dst: str
+    relation: str
+    weight: float = 1.0
+    confidence: float = 1.0
+    created_by: str = "rule"
+
+
+class MemoryPageResponse(BaseModel):
+    """A bounded page of durable memory plus its outgoing edges."""
+
+    memories: List[MemoryItemResponse] = Field(default_factory=list)
+    edges: List[MemoryEdgeResponse] = Field(default_factory=list)
+    next_cursor: Optional[str] = None
+
+
+class GraphPageResponse(BaseModel):
+    """One page of graph nodes plus the edges that start at those nodes."""
+
+    nodes: List[NodeResponse] = Field(default_factory=list)
+    edges: List[EdgeResponse] = Field(default_factory=list)
+    next_cursor: Optional[str] = None
+    total_nodes: int = 0
+    revision: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -213,7 +282,11 @@ class SearchRequest(BaseModel):
     query: str = Field(..., description="Search query.")
     max_results: int = Field(5, description="Max results per provider.")
     provider: str = Field(
-        "both", description="Search provider: arxiv, semantic_scholar, or both."
+        "both",
+        description=(
+            "Search provider: arxiv, semantic_scholar, openalex, crossref, both "
+            "(arxiv + semantic_scholar + openalex) or all (both + crossref)."
+        ),
     )
 
 
@@ -241,6 +314,7 @@ class ProviderOutcomeResponse(BaseModel):
     status_code: Optional[int] = None
     from_cache: bool = False
     elapsed_ms: float = 0.0
+    transport: str = "http"
 
 
 class SearchResponse(BaseModel):
@@ -270,6 +344,11 @@ class NoteCreateRequest(BaseModel):
     project_id: str = Field("default", description="Project workspace ID.")
     title: str = Field("", description="Optional note title.")
     tags: List[str] = Field(default_factory=list, description="Extra tags.")
+    kind: str = Field(
+        "note",
+        pattern="^(note|prior_result|constraint|known_fact|data_description)$",
+        description="What the researcher is contributing; retrieved as researcher-provided evidence.",
+    )
 
 
 class NoteResponse(BaseModel):
@@ -281,6 +360,7 @@ class NoteResponse(BaseModel):
     project_id: str = "default"
     tags: List[str] = Field(default_factory=list)
     timestamp: float = 0.0
+    kind: str = "note"
 
 
 class NoteListResponse(BaseModel):
@@ -322,6 +402,194 @@ class HealthResponse(BaseModel):
     version: str = ""
     graph_nodes: int = 0
     graph_edges: int = 0
+    persistence: str = "memory"
+    model_enabled: bool = False
+    model_provider: Optional[str] = None
+    model_id: Optional[str] = None
+    degraded: bool = False
+
+
+class ProjectCreateRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=64)
+    name: str = ""
+    description: str = ""
+
+
+class ProjectResponse(BaseModel):
+    project_id: str
+    name: str = ""
+    description: str = ""
+    created_at: float = 0.0
+    updated_at: float = 0.0
+    nodes: int = 0
+    edges: int = 0
+    objective: str = ""
+    milestones: List[Dict[str, Any]] = Field(default_factory=list)
+    shared_with: List[str] = Field(default_factory=list)
+    report_policy: str = "provisional"
+
+
+class ProjectListResponse(BaseModel):
+    projects: List[ProjectResponse] = Field(default_factory=list)
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: Optional[str] = Field(None, max_length=200)
+    description: Optional[str] = Field(None, max_length=4000)
+    objective: Optional[str] = Field(None, max_length=4000)
+    report_policy: Optional[str] = Field(
+        None, pattern="^(provisional|verified_only|review_complete)$"
+    )
+
+
+class MilestoneRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=300)
+    due: Optional[str] = Field(None, max_length=32)
+    status: str = Field("open", pattern="^(open|done|dropped)$")
+
+
+class MilestoneUpdateRequest(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=300)
+    due: Optional[str] = Field(None, max_length=32)
+    status: Optional[str] = Field(None, pattern="^(open|done|dropped)$")
+
+
+class DecisionRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=300)
+    rationale: str = Field("", max_length=8000)
+    alternatives: List[str] = Field(default_factory=list, max_length=20)
+    linked_ids: List[str] = Field(default_factory=list, max_length=50)
+
+
+class SharingRequest(BaseModel):
+    shared_with: List[str] = Field(default_factory=list, max_length=50)
+
+
+class CrossSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500)
+    limit: int = Field(10, ge=1, le=50)
+
+
+class CoordinatorStartRequest(BaseModel):
+    max_steps: int = Field(8, ge=1, le=25)
+    max_minutes: int = Field(30, ge=1, le=120)
+    max_research_runs: int = Field(2, ge=0, le=5)
+    selector: Optional[str] = Field(None, pattern="^(laya|rules)$")
+    # False (default): pause at the project's checkpoints and on tasks for the researcher.
+    autonomous: bool = False
+
+
+class GuidanceInput(BaseModel):
+    kind: str = Field("instruction", pattern="^(focus|exclude|instruction)$")
+    text: str = Field(..., min_length=1, max_length=500)
+
+
+class CoordinatorRespondRequest(BaseModel):
+    decision: str = Field(..., pattern="^(approve|edit|reject|choose|continue|stop)$")
+    proposal_id: Optional[str] = Field(None, max_length=64)
+    args: Optional[Dict[str, Any]] = None
+    alternative_key: Optional[str] = Field(None, max_length=300)
+    reason: Optional[str] = Field(None, max_length=500)
+    guidance: Optional[GuidanceInput] = None
+
+
+class SessionInputRequest(BaseModel):
+    """Researcher input while a coordinator session is live; saved to the project."""
+
+    type: str = Field(..., pattern="^(guidance|hypothesis|note)$")
+    kind: Optional[str] = Field(None, max_length=32)
+    text: str = Field(..., min_length=1, max_length=4000)
+    title: Optional[str] = Field(None, max_length=200)
+
+
+class HypothesisCreateRequest(BaseModel):
+    statement: str = Field(..., min_length=1, max_length=1000)
+    rationale: str = Field("", max_length=2000)
+    priority: int = Field(3, ge=1, le=5)
+    variables: List[str] = Field(default_factory=list, max_length=6)
+
+
+class HypothesisUpdateRequest(BaseModel):
+    statement: Optional[str] = Field(None, min_length=1, max_length=1000)
+    rationale: Optional[str] = Field(None, max_length=2000)
+    priority: Optional[int] = Field(None, ge=1, le=5)
+    variables: Optional[List[str]] = Field(None, max_length=6)
+    status: Optional[str] = Field(None, pattern="^(open|supported|refuted|inconclusive|parked)$")
+    status_note: Optional[str] = Field(None, max_length=2000)
+
+
+class GuidanceUpdateRequest(BaseModel):
+    active: Optional[bool] = None
+    text: Optional[str] = Field(None, min_length=1, max_length=500)
+
+
+class CheckpointPolicyRequest(BaseModel):
+    policy: Dict[str, str]
+
+
+class RunStartRequest(BaseModel):
+    query: str = Field(..., min_length=1)
+    project_id: str = Field("default")
+    token_budget: int = Field(2048, ge=1, le=100_000)
+
+
+class RunEventResponse(BaseModel):
+    event: str = "stage"
+    run_id: str = ""
+    project_id: str = ""
+    seq: int = 0
+    stage: str = ""
+    status: str = ""
+    message: str = ""
+    ts: float = 0.0
+    data: Dict[str, Any] = Field(default_factory=dict)
+
+
+class RunResponse(BaseModel):
+    run_id: str
+    project_id: str = "default"
+    session_id: str = "default"
+    query: str = ""
+    status: str = "queued"
+    success: Optional[bool] = None
+    engine: str = "sequential"
+    stage: str = ""
+    intent: Optional[str] = None
+    plan: List[str] = Field(default_factory=list)
+    research_plan: Dict[str, Any] = Field(default_factory=dict)
+    tasks: List[Dict[str, Any]] = Field(default_factory=list)
+    sources: List[Dict[str, Any]] = Field(default_factory=list)
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
+    started_at: float = 0.0
+    ended_at: Optional[float] = None
+    answer: str = ""
+    verdict: str = ""
+    cited_nodes: List[str] = Field(default_factory=list)
+    packed_node_ids: List[str] = Field(default_factory=list)
+    excluded_node_ids: List[str] = Field(default_factory=list)
+    alerts: List[Dict[str, Any]] = Field(default_factory=list)
+    validations: List[Dict[str, Any]] = Field(default_factory=list)
+    context_usage: Dict[str, Any] = Field(default_factory=dict)
+    external_search: Optional[Dict[str, Any]] = None
+    errors: List[str] = Field(default_factory=list)
+    degraded: bool = False
+    repairs: int = 0
+    model_status: str = ""
+    memory_selector: str = ""
+    memory_context_ids: List[str] = Field(default_factory=list)
+    route: str = "research"
+    route_decision: Dict[str, Any] = Field(default_factory=dict)
+    context_budget: Dict[str, Any] = Field(default_factory=dict)
+    subagent_findings: List[Dict[str, Any]] = Field(default_factory=list)
+    thinking: str = ""
+    structured: Dict[str, Any] = Field(default_factory=dict)
+    events: List[Dict[str, Any]] = Field(default_factory=list)
+    graph_nodes: int = 0
+    graph_edges: int = 0
+
+
+class RunListResponse(BaseModel):
+    runs: List[RunResponse] = Field(default_factory=list)
 
 
 class ModelUsageResponse(BaseModel):
