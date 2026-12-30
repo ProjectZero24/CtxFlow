@@ -13,6 +13,302 @@ A schema-agnostic, incrementally-built graph memory framework for LLM agents.
 5. **Decoupled Pruning**: Separate maintenance pass supporting `drop` and `summarize` (cluster compaction) strategies based on staleness signals.
 6. **Persistence**: Export and import graphs via JSON or MessagePack binary formats.
 
+---
+
+## Run the full application (end to end)
+
+The complete program is the **ResearchOS** workspace: a FastAPI backend serving a React UI, optional PostgreSQL + pgvector storage, optional durable memory, and an optional LLM gateway. The `ctxflow` core library can also be used directly without the server (see [Quickstart](#quickstart)).
+
+There are two supported ways to run the full application:
+
+- **Option A — Docker**: one command starts PostgreSQL (with pgvector and migrations), the API, and the bundled UI.
+- **Option B — Local Python**: run the API from your virtualenv; use JSON storage immediately, or connect PostgreSQL/pgvector for full persistence.
+
+### Prerequisites
+
+- **Python 3.10+** (3.11/3.12 recommended; the Docker image uses 3.12). Laya requires 3.10+.
+- **Docker Desktop** for Option A, or for the optional local `db` container in Option B.
+- Optional, only when needed:
+  - **Node.js 22 + npm** to rebuild or develop the UI (`frontend/`). The prebuilt UI is already in `src/researchos/web`, so normal runs do not need Node.
+  - **Rust toolchain** (`cargo`/`rustc`) to build the optional native graph backend (`ctxflow_rust`); without it the Python/NetworkX backend is used automatically.
+  - **LLM API key** (Gemini, Groq, OpenRouter, NVIDIA, Hugging Face, or a local Ollama server) to enable generative answers and LLM claim extraction. Without one, the app runs with deterministic fallbacks.
+  - **`uvx`** (install `uv`) for the optional arXiv MCP server; the app falls back to the plain arXiv HTTP API if absent.
+
+### Option A — Docker (fastest full stack)
+
+1. Create the environment file and set a database password:
+
+   **PowerShell**
+   ```powershell
+   Copy-Item .env.example .env
+   notepad .env   # set DB_PASSWORD=change-me (required by compose)
+   ```
+
+   **macOS/Linux**
+   ```bash
+   cp .env.example .env
+   $EDITOR .env   # set DB_PASSWORD=change-me (required by compose)
+   ```
+
+   At minimum `.env` must contain:
+   ```dotenv
+   DB_PASSWORD=change-me
+   ```
+
+2. Build and start the stack:
+
+   ```bash
+   docker compose up --build
+   ```
+
+   This starts:
+   - `db` — `pgvector/pgvector:pg16`, applying `migrations/` on first creation of the `pgdata` volume.
+   - `api` — the FastAPI backend (`researchos-api`) with the prebuilt UI, on `http://127.0.0.1:8000`. Compose enables PostgreSQL graph storage (`RESEARCHOS_GRAPH_BACKEND=postgres`) and durable memory (`RESEARCHOS_MEMORY_ENABLED=true`) by default.
+   - The API image includes Laya and local embeddings by default; build with `INSTALL_LAYA=false INSTALL_LOCAL_EMBEDDINGS=false` in `.env` for a smaller image (heuristic selector + lexical claim rules).
+
+3. Open the workspace:
+
+   - UI: <http://127.0.0.1:8000>
+   - API docs: <http://127.0.0.1:8000/docs>
+   - Health check: <http://127.0.0.1:8000/health>
+
+4. (Optional) Enable an LLM provider. Add to `.env` and apply with `docker compose up -d`:
+
+   ```dotenv
+   RESEARCHOS_MODEL_ENABLED=1
+   RESEARCHOS_MODEL_PROVIDER=gemini
+   GEMINI_API_KEY=your_gemini_api_key
+   RESEARCHOS_MODEL_ID=gemini-4-hydrogen
+   ```
+
+   For local Ollama instead:
+
+   ```bash
+   docker compose --profile ollama up -d ollama
+   docker compose exec ollama ollama pull qwen3:8b
+   ```
+
+   ```dotenv
+   RESEARCHOS_MODEL_ENABLED=1
+   RESEARCHOS_MODEL_PROVIDER=ollama
+   RESEARCHOS_MODEL_BASE_URL=http://ollama:11434/v1
+   ```
+
+5. (Optional) Run the Vite dev server with hot reload on <http://localhost:5173>:
+
+   ```bash
+   docker compose --profile dev up
+   ```
+
+6. Stop or reset:
+
+   ```bash
+   # stop (keep data)
+   docker compose down
+
+   # stop and delete PostgreSQL + ResearchOS data volumes
+   docker compose down -v
+   ```
+
+### Option B — Local Python setup
+
+#### 1. Create and activate a virtual environment
+
+**Windows PowerShell**
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+```
+
+**macOS/Linux**
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+```
+
+#### 2. Install the application
+
+Minimal API/UI + orchestration + document/web/MCP support + test tools:
+
+```bash
+pip install -e ".[researchos,orchestration,mcp,web,documents,dev]"
+```
+
+Optional extras, installed only if you need them:
+
+```bash
+pip install -e ".[llm,gemini]"        # model gateway (Gemini, Groq, OpenAI-compatible providers)
+pip install -e ".[local-embeddings]"  # BGE embeddings + NLI verifier for semantic claim dedup
+pip install -e ".[laya]"              # Laya selector/tiering (Python 3.10+, pulls torch)
+pip install -e ".[binary,nlp]"        # MessagePack serialization + spaCy
+# Or install everything at once (large, includes torch):
+# pip install -e ".[all]"
+```
+
+Optional native Rust graph backend (requires the Rust toolchain; skip to use the Python/NetworkX fallback):
+
+```powershell
+python -m pip install .\rust\ctxflow-python
+```
+
+```bash
+# macOS/Linux
+python -m pip install ./rust/ctxflow-python
+```
+
+#### 3. Create and configure `.env`
+
+```powershell
+Copy-Item .env.example .env
+```
+
+```bash
+# macOS/Linux
+cp .env.example .env
+```
+
+The defaults are enough for a first local run:
+
+```dotenv
+RESEARCHOS_HOST=127.0.0.1
+RESEARCHOS_PORT=8000
+RESEARCHOS_DATA_DIR=.researchos_data
+# Graph storage defaults to JSON files; durable memory is off by default.
+```
+
+Choose your storage mode:
+
+- **JSON storage (default)**: do nothing. Project graphs are stored under `.researchos_data`; no database is required.
+- **Full PostgreSQL + pgvector storage**:
+
+  Start the database container (recommended; migrations are applied automatically when the `pgdata` volume is first created):
+
+  ```bash
+  docker compose up -d db
+  ```
+
+  Or use your own PostgreSQL 16+ server with the pgvector extension and apply the migrations in order:
+
+  ```bash
+  psql -h localhost -U ctxflow -d ctxflow -f migrations/001_memory_schema.sql
+  psql -h localhost -U ctxflow -d ctxflow -f migrations/004_bge_small_384_dimension.sql
+  psql -h localhost -U ctxflow -d ctxflow -f migrations/005_memory_scope_and_run_events.sql
+  psql -h localhost -U ctxflow -d ctxflow -f migrations/006_project_graph.sql
+  psql -h localhost -U ctxflow -d ctxflow -f migrations/007_claim_embeddings.sql
+  ```
+
+  Then set the same database credentials and enable PostgreSQL storage in `.env`:
+
+  ```dotenv
+  DB_HOST=localhost
+  DB_PORT=5432
+  DB_NAME=ctxflow
+  DB_USER=ctxflow
+  DB_PASSWORD=change-me
+  RESEARCHOS_GRAPH_BACKEND=postgres
+  RESEARCHOS_MEMORY_ENABLED=true
+  ```
+
+  If host port `5432` is already in use, set `DB_PUBLISH_PORT=5433` in `.env` for the composed `db` container and use `DB_PORT=5433` in your local API config.
+
+  Note for existing Docker volumes: init scripts only run on an empty `pgdata` volume. Apply new migrations manually against existing databases.
+
+- **Enable the LLM gateway (optional)** — rename the key for your chosen provider:
+
+  ```dotenv
+  RESEARCHOS_MODEL_ENABLED=1
+  RESEARCHOS_MODEL_PROVIDER=gemini
+  GEMINI_API_KEY=your_gemini_api_key
+  RESEARCHOS_MODEL_ID=gemini-4-hydrogen
+  RESEARCHOS_MODEL_REASONING_EFFORT=low
+  # RESEARCHOS_LLM_CLAIM_EXTRACTION=1   # use the model to extract claims from abstracts
+  # GROQ_API_KEY=...                    # or use provider=groq / fallbacks=groq
+  ```
+
+  **PowerShell tip:** after editing `.env`, restart the API process so the new values are loaded. `researchos-api` loads the project-root `.env` automatically.
+
+#### 4. Rebuild the UI (only if you changed `frontend/`)
+
+The compiled UI already exists in `src/researchos/web/`; normal installation and runs use it directly. To rebuild after frontend changes:
+
+```bash
+cd frontend
+npm install
+npm run build
+cd ..
+```
+
+`npm run build` writes the bundle to `src/researchos/web`. For live frontend development, keep the API running and run `npm run dev` in `frontend/`; Vite serves <http://localhost:5173> and proxies `/api` and `/health` to `http://localhost:8000`.
+
+#### 5. Start the application
+
+```bash
+researchos-api
+# or, equivalently:
+python -m researchos.api.main
+```
+
+Optional live reload (PowerShell):
+
+```powershell
+$env:RESEARCHOS_RELOAD="true"
+researchos-api
+```
+
+For automatic reload in bash/zsh set `RESEARCHOS_RELOAD=true` in `.env`, then restart the process once.
+
+Open:
+
+- **Workspace UI:** <http://127.0.0.1:8000>
+- **Swagger/OpenAPI docs:** <http://127.0.0.1:8000/docs>
+- **Health/stats:** <http://127.0.0.1:8000/health>
+
+Check health from a terminal:
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health
+```
+
+The first run creates `.researchos_data/` (or `RESEARCHOS_DATA_DIR`) for project metadata, run records, and JSON graphs.
+
+### Verify the installation
+
+```bash
+# Full test suite (offline-deterministic; model calls and network are disabled in tests)
+pytest -q
+
+# Evaluation harness comparing the CtxFlow graph + agents against flat-RAG baselines
+python -m researchos.eval
+```
+
+Usable feature checks in the running UI:
+
+1. Chat a research question; without an LLM key the answer is a deterministic evidence digest.
+2. Ingest a paper or upload a PDF via the UI/API (`POST /api/papers/ingest` or `/api/papers/upload`).
+3. Open the Graph/Memory tabs to inspect nodes, layers, and tiers (PostgreSQL mode enables the durable memory view).
+
+### Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `researchos-api: command not found` | Activate the virtualenv, or run `python -m researchos.api.main`; reinstall with `pip install -e ".[researchos]"`. |
+| `set DB_PASSWORD in .env` from Docker Compose | Add `DB_PASSWORD=change-me` to the project-root `.env`. |
+| Port `8000` or `5432` already in use | Set `RESEARCHOS_PORT=8001` (local) or `API_PORT=8001` (Docker); set `DB_PUBLISH_PORT=5433` for the composed database. |
+| PostgreSQL errors about `vector` or missing tables | Use the `pgvector/pgvector:pg16` image (or install the extension) and apply all migrations in order: `001`, `004`, `005`, `006`, `007`. |
+| UI shows stale content after frontend edits | Rebuild with `cd frontend && npm install && npm run build`, then restart the API. |
+| Answers are not LLM-generated | The gateway is off by default. Set `RESEARCHOS_MODEL_ENABLED=1`, a provider, and its API key in `.env`, then restart the API. |
+| Semantic claim dedup falls back to lexical rules | Install the `local-embeddings` extra; without `sentence-transformers` the app uses hash embeddings and word rules. |
+| Core query retrieval has no semantic effect | The default hybrid embedder is the offline `HashEmbedder`. Set `embedding_backend="auto"`/`"bge"` in `CtxFlowConfig` and install `local-embeddings` for BGE vectors. |
+| A pre-existing test failure appears in `test_turn_coordination.py` | Known unrelated baseline failure in this checkout; all other tests should pass. |
+
+---
+
 ## Layer 1 delivery status
 
 The following memory deliverables are implemented and locally verified:
@@ -68,6 +364,8 @@ restore into a separate staging database, never the source.
 ---
 
 ## Docker
+
+> Full setup steps (`.env`, database password, model providers, verification and troubleshooting) are in [Run the full application (end to end)](#run-the-full-application-end-to-end) above.
 
 ```bash
 # .env must define DB_PASSWORD (see .env.example for the other variables)
@@ -283,8 +581,11 @@ tracks its implementation phases and verified status.
 
 ### Install and run
 
+For the complete walkthrough (Docker, PostgreSQL/pgvector, `.env`, model provider keys, frontend rebuild, verification, troubleshooting), see [Run the full application (end to end)](#run-the-full-application-end-to-end) above. The minimal local commands are:
+
 ```bash
-pip install -e ".[researchos,orchestration,mcp]"
+pip install -e ".[researchos,orchestration,mcp,web,documents]"
+cp .env.example .env          # Windows PowerShell: Copy-Item .env.example .env
 researchos-api
 # or: python -m researchos.api.main
 ```
