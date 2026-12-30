@@ -1,9 +1,17 @@
-"""Query engine — tag+recency+proximity scoring.
+"""Query engine — hybrid dense + lexical + recency + proximity scoring.
 
-Implements the composable scoring function:
-    score(n) = α·tag_overlap(n, query) + β·recency(n) + γ·proximity(n, anchor)
+Two scoring paths are supported:
 
-All weights are configurable per-query (overriding config defaults).
+* **Hybrid** (default when ``CtxFlowConfig.retrieval_mode == "hybrid"`` and
+  ``embedding_enabled`` is true): tag Jaccard, BM25 and dense cosine are
+  fused with reciprocal-rank fusion (RRF) into one normalized relevance
+  feature. The composite score is still
+  ``α·relevance + β·recency + γ·proximity``, so the existing weights remain
+  meaningful, and ``score_breakdown`` exposes every individual signal.
+* **Lexical** (``retrieval_mode="lexical"``, ``embedding_enabled=False``, or
+  any query with an explicit ``weights`` override): the original
+  ``α·tag_overlap + β·recency + γ·proximity`` formula is used unchanged.
+  This is both the fallback and the backward-compatible manual control path.
 
 When ``include_superseded`` is ``False`` (the default), nodes with
 status ``"superseded"`` are excluded from results. Nodes with status
@@ -19,6 +27,7 @@ from ctxflow.extractors import Extractor
 from ctxflow.governance import GovernanceEngine
 from ctxflow.graph import ContextGraph
 from ctxflow.models import CtxFlowConfig, Node, NodeStatus, QueryResult
+from ctxflow.retrieval import QuerySignals, RetrievalService
 
 
 class QueryEngine:
@@ -29,10 +38,12 @@ class QueryEngine:
         config: CtxFlowConfig,
         extractor: Extractor,
         governance: GovernanceEngine,
+        retrieval: Optional[RetrievalService] = None,
     ) -> None:
         self.config = config
         self.extractor = extractor
         self.governance = governance
+        self.retrieval = retrieval or RetrievalService(config)
 
     def query(
         self,
@@ -54,7 +65,9 @@ class QueryEngine:
         k : int
             Number of results to return.
         weights : tuple[float, float, float] | None
-            Override ``(alpha, beta, gamma)`` for this query.
+            Override ``(alpha, beta, gamma)`` for this query. Providing
+            explicit weights selects the legacy lexical scoring path so the
+            requested weighting is applied exactly.
         anchor : str | None
             Node ID to use as the proximity anchor.
         include_superseded : bool
@@ -72,6 +85,7 @@ class QueryEngine:
             self.config.beta,
             self.config.gamma,
         )
+        use_hybrid = weights is None and self.retrieval.hybrid_enabled
 
         # 1. Extract tags from the query context.
         query_tags: Set[str] = self.extractor.extract_tags(context)
@@ -86,15 +100,17 @@ class QueryEngine:
         # 3. Score every node.
         now = time.time()
         all_nodes: List[Node] = graph.all_nodes()
+        signals = QuerySignals()
+        if use_hybrid and all_nodes:
+            signals = self.retrieval.query_signals(
+                graph, context, query_tags, nodes=all_nodes
+            )
         results: List[QueryResult] = []
 
         for node in all_nodes:
             # Filter out superseded nodes unless explicitly requested.
             if not include_superseded and node.status == NodeStatus.SUPERSEDED:
                 continue
-
-            # Tag overlap (Jaccard).
-            tag_score = ContextGraph.jaccard(query_tags, node.tags)
 
             # Recency: 1 / (1 + age_in_seconds).
             age = max(now - node.timestamp, 0.0)
@@ -108,22 +124,41 @@ class QueryEngine:
             else:
                 proximity_score = 0.0
 
-            # Composite score.
-            score = (
-                alpha * tag_score
-                + beta * recency_score
-                + gamma * proximity_score
-            )
+            if use_hybrid:
+                tag_score = signals.tag_overlap.get(node.id, 0.0)
+                lexical_score = signals.lexical.get(node.id, 0.0)
+                dense_score = signals.dense.get(node.id, 0.0)
+                relevance = signals.relevance.get(node.id, 0.0)
+                score = (
+                    alpha * relevance
+                    + beta * recency_score
+                    + gamma * proximity_score
+                )
+                breakdown = {
+                    "tag_overlap": tag_score,
+                    "lexical": lexical_score,
+                    "dense": dense_score,
+                    "relevance": relevance,
+                    "recency": recency_score,
+                    "proximity": proximity_score,
+                }
+            else:
+                # Legacy lexical formula (also the explicit-weights path).
+                tag_score = ContextGraph.jaccard(query_tags, node.tags)
+                score = (
+                    alpha * tag_score
+                    + beta * recency_score
+                    + gamma * proximity_score
+                )
+                breakdown = {
+                    "tag_overlap": tag_score,
+                    "recency": recency_score,
+                    "proximity": proximity_score,
+                }
 
             # Degree normalization (if enabled).
             degree = graph.total_degree(node.id)
             score = self.governance.normalize_score(score, degree)
-
-            breakdown = {
-                "tag_overlap": tag_score,
-                "recency": recency_score,
-                "proximity": proximity_score,
-            }
 
             # Flag contested nodes so consumers can surface warnings.
             if node.status == NodeStatus.CONTESTED:
@@ -146,4 +181,3 @@ class QueryEngine:
             result.node.touch()
 
         return top_k
-

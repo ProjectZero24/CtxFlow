@@ -118,12 +118,47 @@ class CtxFlowConfig:
     can tune behaviour without touching framework internals.
     """
 
+    # -- Context graph storage --
+    graph_backend: str = "auto"
+    """Graph topology backend: ``"auto"`` (Rust when built, else Python),
+    ``"rust"`` or ``"python"``."""
+
+    # -- Retrieval / embeddings --
+    retrieval_mode: str = "hybrid"
+    """Retrieval pipeline: ``"hybrid"`` (tag Jaccard + BM25 + dense via RRF)
+    or ``"lexical"`` (the original tag-Jaccard scoring exactly, no
+    embeddings)."""
+
+    embedding_backend: str = "hash"
+    """Dense embedder backend for hybrid mode: ``"hash"`` (deterministic,
+    offline default), ``"bge"`` (local BGE Small, requires the
+    ``local-embeddings`` extra) or ``"auto"`` (BGE when available, else the
+    hash embedder)."""
+
+    embedding_enabled: bool = True
+    """When True and ``retrieval_mode`` is ``"hybrid"``, compute node
+    embeddings lazily and include dense cosine in retrieval and linking."""
+
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    """Local BGE model identifier used when the embedding backend is ``bge``
+    or ``auto``."""
+
+    rrf_k: int = 60
+    """Reciprocal-rank-fusion constant (larger values flatten rank weights)."""
+
+    bm25_k1: float = 1.2
+    """BM25 term-frequency saturation parameter."""
+
+    bm25_b: float = 0.75
+    """BM25 document-length normalization parameter."""
+
     # -- Ingestion --
     max_link_k: int = 5
-    """Top-k most tag-similar nodes to auto-link on ingest."""
+    """Top-k most similar nodes to auto-link on ingest."""
 
     min_link_similarity: float = 0.1
-    """Minimum Jaccard similarity to create an implicit link."""
+    """Minimum similarity to create an implicit link. Applied to the fused
+    dense+lexical score in hybrid mode, or tag Jaccard in lexical mode."""
 
     # -- Governance --
     degree_cap_enabled: bool = True
@@ -147,13 +182,6 @@ class CtxFlowConfig:
 
     bfs_max_depth: int = 3
     """Maximum BFS hops from anchor node for proximity scoring."""
-
-    # -- Embedding (optional) --
-    embedding_enabled: bool = False
-    """When True, use embedding cosine similarity as a scoring signal."""
-
-    embedding_model: str = "BAAI/bge-small-en-v1.5"
-    """Identifier of the embedding model (informational, not used directly)."""
 
     # -- Contradiction detection --
     contradiction_detection: bool = False
@@ -193,6 +221,27 @@ class CtxFlowConfig:
             raise ValueError("max_link_k must be >= 0.")
         if self.bfs_max_depth < 1:
             raise ValueError("bfs_max_depth must be >= 1.")
+        backend = str(self.graph_backend or "auto").strip().lower()
+        if backend not in {"auto", "rust", "python", "networkx"}:
+            raise ValueError(
+                "graph_backend must be 'auto', 'rust' or 'python'."
+            )
+        retrieval_mode = str(self.retrieval_mode or "hybrid").strip().lower()
+        if retrieval_mode not in {"hybrid", "lexical"}:
+            raise ValueError(
+                "retrieval_mode must be 'hybrid' or 'lexical'."
+            )
+        embedding_backend = str(self.embedding_backend or "hash").strip().lower()
+        if embedding_backend not in {"hash", "bge", "auto"}:
+            raise ValueError(
+                "embedding_backend must be 'hash', 'bge' or 'auto'."
+            )
+        if self.rrf_k < 1:
+            raise ValueError("rrf_k must be >= 1.")
+        if self.bm25_k1 <= 0:
+            raise ValueError("bm25_k1 must be > 0.")
+        if not 0.0 <= self.bm25_b <= 1.0:
+            raise ValueError("bm25_b must be between 0 and 1.")
 
 
 # ---------------------------------------------------------------------------

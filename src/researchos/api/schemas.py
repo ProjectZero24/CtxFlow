@@ -154,6 +154,8 @@ class GraphStatsResponse(BaseModel):
     revision: int = 0
     status_distribution: Dict[str, int] = Field(default_factory=dict)
     type_distribution: Dict[str, int] = Field(default_factory=dict)
+    layer_counts: Dict[str, int] = Field(default_factory=dict)
+    graph_backend: str = "python"
 
 
 class GraphDataResponse(BaseModel):

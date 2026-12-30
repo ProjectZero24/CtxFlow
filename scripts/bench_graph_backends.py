@@ -79,7 +79,7 @@ def _python_build(
     tracemalloc.start()
     baseline = tracemalloc.get_traced_memory()[0]
     started = time.perf_counter()
-    graph = ContextGraph()
+    graph = ContextGraph(backend="python")
     for key, timestamp in nodes:
         graph.add_node(Node(content="", id=key, timestamp=float(timestamp)))
     for source, target, relation in edges:

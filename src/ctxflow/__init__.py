@@ -23,6 +23,7 @@ Public API surface:
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ctxflow.contradiction import ContradictionDetector, LLMCallable
@@ -46,12 +47,21 @@ from ctxflow.models import (
 )
 from ctxflow.pruning import Pruner
 from ctxflow.query import QueryEngine
+from ctxflow.retrieval import (
+    EdgeProposal,
+    RetrievalService,
+    SimilarityEdgeProposer,
+    SimilarityMatch,
+)
+from ctxflow.vocabulary import GraphLayer
 from ctxflow.serialization import (
     export_binary,
     export_json,
     import_binary,
     import_json,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "CtxFlow",
@@ -72,6 +82,7 @@ __all__ = [
     "InMemoryExtractionCache",
     "LayaContextSelector",
     "LayaMemoryContextProvider",
+    "GraphLayer",
 ]
 
 
@@ -100,6 +111,17 @@ class CtxFlow:
           is ``True``)
         - :class:`LLMExtractor` (if no explicit *extractor* is given and
           an *llm* is provided).
+    embedder : Any | None
+        Optional embedder following the memory embedder protocol
+        (``model``, ``dimension``, async ``embed``/``embed_many``) or a
+        synchronous :class:`ctxflow.retrieval.SyncEmbedder`. When omitted,
+        the embedder configured by ``config.embedding_backend`` is used.
+    edge_proposer : Any | None
+        Optional object with ``propose(node, matches)`` (or a callable with
+        that signature) returning :class:`EdgeProposal` items to control how
+        hybrid similarity matches become typed edges. Defaults to
+        :class:`SimilarityEdgeProposer` (``related_to`` edges carrying the
+        similarity breakdown in metadata).
     """
 
     def __init__(
@@ -107,6 +129,8 @@ class CtxFlow:
         config: CtxFlowConfig | None = None,
         extractor: Extractor | None = None,
         llm: Optional[Callable] = None,
+        embedder: Any = None,
+        edge_proposer: Any = None,
     ) -> None:
         self._config = config or CtxFlowConfig()
         self._config.validate()
@@ -122,14 +146,24 @@ class CtxFlow:
         else:
             self._extractor = DefaultExtractor()
 
-        self._graph = ContextGraph()
+        self._graph = ContextGraph(backend=self._config.graph_backend)
         self._governance = GovernanceEngine(self._config)
-        self._query_engine = QueryEngine(self._config, self._extractor, self._governance)
+        self._retrieval = RetrievalService(self._config, embedder=embedder)
+        self._edge_proposer = (
+            edge_proposer if edge_proposer is not None
+            else SimilarityEdgeProposer()
+        )
+        self._query_engine = QueryEngine(
+            self._config,
+            self._extractor,
+            self._governance,
+            retrieval=self._retrieval,
+        )
         self._pruner = Pruner(self._config, self._extractor)
 
         # Contradiction detector (uses the same LLM callable).
         self._contradiction_detector = ContradictionDetector(
-            config=self._config, llm=llm
+            config=self._config, llm=llm, retrieval=self._retrieval
         )
 
     # -- Properties (power-user access) -------------------------------------
@@ -153,6 +187,11 @@ class CtxFlow:
     def contradiction_detector(self) -> ContradictionDetector:
         """The ContradictionDetector instance."""
         return self._contradiction_detector
+
+    @property
+    def retrieval(self) -> RetrievalService:
+        """The active hybrid/lexical retrieval service."""
+        return self._retrieval
 
     # -- Ingestion ----------------------------------------------------------
 
@@ -199,7 +238,8 @@ class CtxFlow:
             extracted_tags = extracted_tags | tags
         summary = self._extractor.summarize(content)
 
-        # 2. Create and insert the node.
+        # 2. Create and insert the node. Hybrid mode embeds before insertion so
+        #    the vector is stored on the node payload and available for links.
         node = Node(
             content=content,
             summary=summary,
@@ -207,6 +247,8 @@ class CtxFlow:
             node_type=node_type or "generic",
             metadata=metadata or {},
         )
+        if self._retrieval.dense_available:
+            self._retrieval.embed_node(node)
         self._graph.add_node(node)
 
         # 3. Explicit link (if source_id provided).
@@ -220,23 +262,34 @@ class CtxFlow:
             )
             self._governance.add_edge(self._graph, edge)
 
-        # 4. Implicit links (top-k tag-similar nodes).
+        # 4. Implicit links.
         if self._config.max_link_k > 0:
-            similar = self._graph.find_similar_by_tags(
-                tags=node.tags,
-                k=self._config.max_link_k,
-                min_similarity=self._config.min_link_similarity,
-                exclude={node.id},
-            )
-            for similar_node, sim_score in similar:
-                # Check degree cap before linking.
-                edge = Edge(
-                    source_id=node.id,
-                    target_id=similar_node.id,
-                    relation_type="related_to",
-                    weight=sim_score,
+            if self._retrieval.hybrid_enabled:
+                matches = self._retrieval.find_similar(
+                    self._graph,
+                    node,
+                    k=self._config.max_link_k,
+                    min_similarity=self._config.min_link_similarity,
+                    exclude={node.id},
                 )
-                self._governance.add_edge(self._graph, edge)
+                for edge in self._proposed_edges(node, matches):
+                    self._governance.add_edge(self._graph, edge)
+            else:
+                similar = self._graph.find_similar_by_tags(
+                    tags=node.tags,
+                    k=self._config.max_link_k,
+                    min_similarity=self._config.min_link_similarity,
+                    exclude={node.id},
+                )
+                for similar_node, sim_score in similar:
+                    # Check degree cap before linking.
+                    edge = Edge(
+                        source_id=node.id,
+                        target_id=similar_node.id,
+                        relation_type="related_to",
+                        weight=sim_score,
+                    )
+                    self._governance.add_edge(self._graph, edge)
 
         # 5. Contradiction detection (if enabled).
         should_check = check_contradictions if check_contradictions is not None \
@@ -247,6 +300,54 @@ class CtxFlow:
             )
 
         return node.id
+
+    def _proposed_edges(
+        self, node: Node, matches: List[SimilarityMatch]
+    ) -> List[Edge]:
+        """Turn hybrid similarity matches into edges via the edge proposer."""
+        if not matches:
+            return []
+        match_by_id = {match.node.id: match for match in matches}
+        proposer = self._edge_proposer
+        try:
+            if hasattr(proposer, "propose"):
+                raw_proposals = proposer.propose(node, matches)
+            else:
+                raw_proposals = proposer(node, matches)
+        except Exception:
+            _LOGGER.warning(
+                "Edge proposer failed; falling back to similarity edges",
+                exc_info=True,
+            )
+            raw_proposals = SimilarityEdgeProposer().propose(node, matches)
+        edges: List[Edge] = []
+        for proposal in raw_proposals or ():
+            if not isinstance(proposal, EdgeProposal):
+                continue
+            match = match_by_id.get(proposal.target_id)
+            if match is None:
+                continue
+            weight = (
+                proposal.weight
+                if proposal.weight is not None
+                else match.score
+            )
+            metadata: Dict[str, Any] = dict(match.as_breakdown())
+            if match.model:
+                metadata["embedding_model"] = match.model
+            metadata.update(dict(proposal.metadata or {}))
+            edges.append(
+                Edge(
+                    source_id=node.id,
+                    target_id=proposal.target_id,
+                    relation_type=str(proposal.relation_type or "related_to"),
+                    weight=float(weight),
+                    confidence=float(proposal.confidence),
+                    metadata=metadata,
+                    created_by=str(proposal.created_by or "hybrid"),
+                )
+            )
+        return edges
 
     # -- Query --------------------------------------------------------------
 
@@ -409,9 +510,12 @@ class CtxFlow:
     def load_graph(self, graph: ContextGraph) -> None:
         """Replace the current graph with *graph* and rebuild dependent engines."""
         self._graph = graph
-        # Rebuild internal references.
+        # Rebuild internal references, preserving the embedder/retrieval state.
         self._query_engine = QueryEngine(
-            self._config, self._extractor, self._governance
+            self._config,
+            self._extractor,
+            self._governance,
+            retrieval=self._retrieval,
         )
         self._pruner = Pruner(self._config, self._extractor)
 

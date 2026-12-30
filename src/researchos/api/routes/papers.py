@@ -474,6 +474,8 @@ async def graph_stats(project_id: str = "default") -> GraphStatsResponse:
         revision=get_graph_revision(project_id),
         status_distribution=status_dist,
         type_distribution=type_dist,
+        layer_counts=graph.layer_counts(),
+        graph_backend=graph.backend_name,
     )
 
 

@@ -101,9 +101,12 @@ class ContradictionDetector:
         self,
         config: CtxFlowConfig,
         llm: Optional[LLMCallable] = None,
+        *,
+        retrieval: Any = None,
     ) -> None:
         self.config = config
         self._llm = llm
+        self._retrieval = retrieval
         self._governance = GovernanceEngine(config)
 
     @property
@@ -122,9 +125,11 @@ class ContradictionDetector:
     ) -> List[Node]:
         """Find existing nodes that might contradict *new_node*.
 
-        Uses the graph's tag index for fast pre-filtering. Only nodes whose
-        tag Jaccard similarity exceeds
-        ``config.contradiction_similarity_threshold`` are returned.
+        In hybrid mode, candidate recall/re-ranking uses the shared
+        :class:`ctxflow.retrieval.RetrievalService` (dense + BM25 + tag
+        Jaccard fusion) with the same threshold field. In lexical mode (or
+        when no retrieval service is injected) it falls back to the graph's
+        tag-index Jaccard prefilter.
 
         Parameters
         ----------
@@ -138,8 +143,23 @@ class ContradictionDetector:
         Returns
         -------
         list[Node]
-            Candidate nodes sorted by descending tag similarity.
+            Active candidate nodes sorted by descending similarity.
         """
+        retrieval = self._retrieval
+        if retrieval is not None and getattr(retrieval, "hybrid_enabled", False):
+            matches = retrieval.find_similar(
+                graph,
+                new_node,
+                k=max_candidates,
+                min_similarity=self.config.contradiction_similarity_threshold,
+                exclude={new_node.id},
+            )
+            return [
+                match.node
+                for match in matches
+                if match.node.status == NodeStatus.ACTIVE
+            ]
+
         if not new_node.tags:
             return []
 

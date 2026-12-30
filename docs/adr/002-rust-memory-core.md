@@ -1,6 +1,6 @@
 # ADR-002: Rust memory core with four graph layers
 
-**Status:** PROPOSED (2026-11-25)
+**Status:** ACCEPTED — Rust core wired into `ContextGraph` (2026-12-22)
 
 ## Context
 
@@ -47,11 +47,12 @@ also GIL-bound, which makes a large shared in-memory graph impractical.
 - Expected footprint is about 10x smaller than networkx (two 32-byte records
   per edge plus about 56 bytes per node and its interned key). Confirm with
   `cargo run --release --example mem_bench` against `scripts/bench_graph_memory.py`.
-- An optional experimental PyO3 package now exposes the Rust graph subset and
-  `scripts/bench_graph_backends.py` compares it with `ContextGraph` using
-  deterministic graph inputs. It is not wired into the production CtxFlow
-  facade; VM compilation and benchmark results are still required before
-  drawing performance conclusions.
+- The PyO3 package exposes the layer-aware topology surface (adjacency,
+  degree, edge queries, layer registration/counts, BFS, provenance) and
+  `ContextGraph` now uses it by default (`CTXFLOW_GRAPH_BACKEND=auto`) with a
+  NetworkX fallback when the extension is absent. `scripts/bench_graph_backends.py`
+  compares both backends using deterministic graph inputs. Node payloads and
+  edge metadata/full-precision floats remain in Python, as planned.
 - Snapshots share structure with the live graph. Node records and edge deltas
   are copy-on-write chunks (1024 nodes/owners each), so the first write after
   a publish copies only the chunks it touches. Compaction (`compact_threshold`)

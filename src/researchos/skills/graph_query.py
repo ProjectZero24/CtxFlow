@@ -246,4 +246,6 @@ class GraphQuerySkill:
             "total_edges": graph.edge_count,
             "status_distribution": status_counts,
             "type_distribution": type_counts,
+            "layer_counts": graph.layer_counts(),
+            "graph_backend": graph.backend_name,
         }

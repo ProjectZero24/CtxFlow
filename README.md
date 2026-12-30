@@ -5,9 +5,10 @@ A schema-agnostic, incrementally-built graph memory framework for LLM agents.
 ## Core Principles
 
 1. **Schema-Agnostic Model**: Generic `Node` and `Edge` schemas with free-form `node_type` and `relation_type` strings. Fits any agent domain without hardcoding node types.
-2. **Incremental Ingestion**: Single entry point `ingest(content)` operating in $O(1)$ time relative to graph size. Supports explicit linking (`source_id`) and implicit tag-based top-$k$ linking.
-3. **Query Engine**: Lightweight composite scoring combining tag overlap (Jaccard), recency decay, and BFS shortest-path proximity from an anchor node:
-   $$\text{score}(n) = \alpha \cdot \text{tag\_overlap}(n, q) + \beta \cdot \text{recency}(n) + \gamma \cdot \text{proximity}(n, \text{anchor})$$
+2. **Incremental Ingestion**: Single entry point `ingest(content)` operating in $O(1)$ time relative to graph size. Supports explicit linking (`source_id`) and implicit top-$k$ linking — hybrid dense+lexical similarity by default, tag-Jaccard in `retrieval_mode="lexical"`.
+3. **Hybrid Query Engine**: Fuses tag overlap (Jaccard), BM25 lexical scores, and dense cosine embeddings (RRF) into a normalized relevance signal, then scores with recency decay and BFS shortest-path proximity from an anchor node:
+   $$\text{score}(n) = \alpha \cdot \text{relevance}(n, q) + \beta \cdot \text{recency}(n) + \gamma \cdot \text{proximity}(n, \text{anchor})$$
+   The original tag-Jaccard-only formula remains available via `retrieval_mode="lexical"`, `embedding_enabled=False`, or explicit per-query weights. Embedders are pluggable (`HashEmbedder` offline default; local BGE opt-in).
 4. **Graph Governance**: Degree cap enforcement during ingestion to prevent hubs from dominating retrieval, plus optional query-time degree normalization.
 5. **Decoupled Pruning**: Separate maintenance pass supporting `drop` and `summarize` (cluster compaction) strategies based on staleness signals.
 6. **Persistence**: Export and import graphs via JSON or MessagePack binary formats.
@@ -85,6 +86,12 @@ docker compose --profile dev up          # adds the Vite dev server on :5173
 - `INSTALL_LAYA=false` (build arg) skips the Laya extra (torch) for a much smaller image.
 - Set `RESEARCHOS_MODEL_PROVIDER=ollama` and `RESEARCHOS_MODEL_BASE_URL=http://ollama:11434/v1` to use the Ollama service.
 - The Laya extra requires Python 3.10+: `pip install "ctxflow[laya]"`.
+- The context graph routes edges into four layers (`temporal`, `provenance`,
+  `causal`, `entity`) via `ctxflow.vocabulary`. `ContextGraph` uses the Rust
+  topology core by default when the optional `ctxflow_rust` extension is built
+  (`python -m pip install .\rust\ctxflow-python`), and falls back to NetworkX.
+  Set `CTXFLOW_GRAPH_BACKEND=python` or `rust` to override. See
+  [`docs/architecture/CONTEXT_MANAGEMENT.md`](docs/architecture/CONTEXT_MANAGEMENT.md).
 - The graph view loads through the paged `GET /api/graph/page?project_id=&cursor=&limit=` endpoint.
 - Durable memory is browsable by storage tier (hot/warm/cold) through `GET /api/memory/page`
   and the UI's Memory tab. `advise=true` adds Laya tier proposals when `LAYA_TIERING=true`;
@@ -144,12 +151,14 @@ Customize framework knobs using `CtxFlowConfig`:
 ```python
 config = CtxFlowConfig(
     degree_cap=30,             # Max fan-out per node
-    max_link_k=3,              # Top-k tag similarity auto-links
-    alpha=0.6,                 # Tag overlap score weight
+    max_link_k=3,              # Top-k similar auto-links
+    alpha=0.6,                 # Relevance score weight
     beta=0.2,                  # Recency score weight
     gamma=0.2,                 # Proximity score weight
     bfs_max_depth=3,           # Max BFS hops from anchor
     degree_normalization=True, # Dampen hub scores by degree
+    retrieval_mode="hybrid",   # "hybrid" (dense+BM25+tags) or "lexical" (tags only)
+    embedding_backend="hash",  # "hash" (offline default), "bge" (local model), or "auto"
 )
 
 ctx = CtxFlow(config=config)

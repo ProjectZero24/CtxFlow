@@ -11,7 +11,7 @@ from ctxflow.models import Edge, Node
 
 
 def test_rust_binding_matches_python_graph_subset():
-    python_graph = ContextGraph()
+    python_graph = ContextGraph(backend="python")
     rust_graph = rust_ctxflow.Graph(degree_cap=None)
     node_rows = [(f"n{i}", i) for i in range(5)]
     edge_rows = [
@@ -52,3 +52,33 @@ def test_rust_binding_matches_python_graph_subset():
     assert rust_graph.remove_edge("n0", "n1", "derived_from") == 1
     assert rust_graph.remove_node("n3") is True
     assert rust_graph.node_count == python_graph.node_count - 1
+
+
+def test_rust_binding_exposes_layers_and_edge_queries():
+    rust_ctxflow = pytest.importorskip("ctxflow_rust")
+    graph = rust_ctxflow.Graph(degree_cap=None)
+    graph.add_node("a", created_at=1)
+    graph.add_node("b", created_at=2)
+    graph.add_edge("a", "b", "derived_from", weight=0.5, confidence=0.9)
+    graph.add_edge("a", "b", "supports")
+
+    assert graph.has_node("a") and not graph.has_node("missing")
+    assert graph.has_edge("a", "b", "derived_from")
+    assert graph.out_degree("a") == 2 and graph.in_degree("b") == 2
+    assert graph.layer_counts() == {
+        "temporal": 0,
+        "provenance": 1,
+        "causal": 1,
+        "entity": 0,
+    }
+    assert graph.relation_layer("derived_from") == "provenance"
+    [row] = graph.edges_between("a", "b")[:1]
+    assert row[0] == "a" and row[1] == "b"
+    assert len(graph.edges_from("a")) == 2
+    assert len(graph.edges_to("b")) == 2
+
+    graph.register_relation("replicates", "causal", "research", "Replicates")
+    assert graph.relation_layer("replicates") == "causal"
+    graph.add_node("c", created_at=3)
+    graph.add_edge("a", "c", "replicates")
+    assert graph.layer_counts()["causal"] == 2

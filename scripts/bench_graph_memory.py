@@ -43,7 +43,7 @@ def run(nodes: int, degree: int) -> dict[str, float | int | str]:
     baseline = tracemalloc.get_traced_memory()[0]
 
     started = time.perf_counter()
-    graph = ContextGraph()
+    graph = ContextGraph(backend="python")
     for i in range(nodes):
         graph.add_node(Node(content="", id=key(i), timestamp=float(i)))
     rng = _Lcg(42)

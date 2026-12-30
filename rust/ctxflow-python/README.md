@@ -1,7 +1,11 @@
-# Experimental Python binding
+# Python binding
 
-This package exposes the Rust graph core as an optional `ctxflow_rust.Graph`.
-It does not replace `ctxflow.graph.ContextGraph` in the application.
+This package exposes the Rust graph core as `ctxflow_rust.Graph`.
+`ctxflow.graph.ContextGraph` uses it by default for topology and traversal when
+available (`CTXFLOW_GRAPH_BACKEND=auto`), falling back to NetworkX otherwise.
+It exposes the layer-aware surface: edge queries, degree, layer registration
+and counts, BFS and provenance traversal. Node text, tags, embeddings and edge
+payload metadata stay in Python.
 
 ## Build on Windows
 
@@ -13,10 +17,10 @@ python -m pip install .\rust\ctxflow-python
 ```
 
 The optional package uses a separate Maturin project so the ordinary CtxFlow
-Python installation does not require Rust. The extension supports nodes, edges,
-supersession-compatible relations, BFS and provenance traversal. It does not
-store text, tags, summaries or embeddings; tag retrieval and full
-`ContextGraph` parity are out of scope for this prototype.
+Python installation does not require Rust. The extension supports nodes,
+edges, layer routing, degree/edge queries, BFS and provenance traversal. It
+does not store text, tags, summaries, embeddings or arbitrary edge metadata;
+those remain in Python.
 
 ## Verify and compare
 

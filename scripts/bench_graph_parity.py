@@ -45,7 +45,7 @@ def run(nodes: int, edges: int, seed: int) -> None:
     rng = random.Random(seed)
     node_ids = [f"n{i:04d}" for i in range(nodes)]
 
-    py = ContextGraph()
+    py = ContextGraph(backend="python")
     rs = ctxflow_rust.Graph(degree_cap=None)
     for i, key in enumerate(node_ids):
         py.add_node(Node(content=f"c{i}", id=key, timestamp=float(i)))
